@@ -1,0 +1,1001 @@
+use serde::{Deserialize, Serialize};
+
+/// Gaps longer than this are sleep or a stalled debugger, so the tick is dropped.
+const MAX_TICK_MS: u64 = 2_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Phase {
+    Ready,
+    Working,
+    ShortBreak,
+    LongBreak,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PauseReason {
+    Manual,
+    Idle,
+    Blacklist,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowSample {
+    pub exe: String,
+    pub title: String,
+    pub is_self: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tick {
+    pub elapsed_ms: u64,
+    pub idle_ms: u64,
+    pub foreground: WindowSample,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Settings {
+    pub work_minutes: u32,
+    pub short_break_minutes: u32,
+    pub long_break_minutes: u32,
+    pub cycles_before_long_break: u32,
+    pub idle_threshold_seconds: u64,
+    pub processes: Vec<String>,
+    pub title_keywords: Vec<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            work_minutes: 25,
+            short_break_minutes: 5,
+            long_break_minutes: 15,
+            cycles_before_long_break: 4,
+            idle_threshold_seconds: 180,
+            processes: vec![
+                "steam.exe".into(),
+                "steamwebhelper.exe".into(),
+                "epicgameslauncher.exe".into(),
+                "discord.exe".into(),
+                "telegram.exe".into(),
+                "vk.exe".into(),
+                "battle.net.exe".into(),
+                "riotclientservices.exe".into(),
+                "galaxyclient.exe".into(),
+            ],
+            title_keywords: vec![
+                "youtube".into(),
+                "twitch".into(),
+                "instagram".into(),
+                "tiktok".into(),
+                "vk.com".into(),
+                "twitter".into(),
+            ],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Distraction {
+    pub reason: PauseReason,
+    pub app: String,
+    pub title: String,
+    pub duration_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AppTotal {
+    pub app: String,
+    pub duration_ms: u64,
+    pub count: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSummary {
+    pub pure_work_ms: u64,
+    pub paused_ms: u64,
+    pub break_ms: u64,
+    pub completed_pomodoros: u32,
+    pub distractions: Vec<Distraction>,
+    pub apps: Vec<AppTotal>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionRecord {
+    pub started_at: String,
+    pub ended_at: String,
+    pub pure_work_ms: u64,
+    pub paused_ms: u64,
+    pub break_ms: u64,
+    pub completed_pomodoros: u32,
+    pub distractions: Vec<Distraction>,
+    pub apps: Vec<AppTotal>,
+}
+
+impl SessionRecord {
+    pub fn from_summary(started_at: String, ended_at: String, summary: SessionSummary) -> Self {
+        Self {
+            started_at,
+            ended_at,
+            pure_work_ms: summary.pure_work_ms,
+            paused_ms: summary.paused_ms,
+            break_ms: summary.break_ms,
+            completed_pomodoros: summary.completed_pomodoros,
+            distractions: summary.distractions,
+            apps: summary.apps,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSnapshot {
+    pub phase: Phase,
+    pub running: bool,
+    pub remaining_ms: u64,
+    pub phase_total_ms: u64,
+    pub pause: Option<PauseReason>,
+    pub pause_app: String,
+    pub pause_title: String,
+    pub completed_pomodoros: u32,
+    pub cycle_index: u32,
+    pub cycles_in_set: u32,
+    pub pure_work_ms: u64,
+    pub paused_ms: u64,
+    pub break_ms: u64,
+    pub reminder_visible: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Durations {
+    work_ms: u64,
+    short_ms: u64,
+    long_ms: u64,
+    cycles: u32,
+}
+
+impl Durations {
+    fn from_settings(settings: &Settings) -> Self {
+        Self {
+            work_ms: settings.work_minutes as u64 * 60_000,
+            short_ms: settings.short_break_minutes as u64 * 60_000,
+            long_ms: settings.long_break_minutes as u64 * 60_000,
+            cycles: settings.cycles_before_long_break.max(1),
+        }
+    }
+}
+
+struct ExternalWindow {
+    exe: String,
+    title: String,
+}
+
+struct OpenDistraction {
+    reason: PauseReason,
+    app: String,
+    title: String,
+    duration_ms: u64,
+}
+
+pub struct Engine {
+    settings: Settings,
+    durations: Durations,
+    phase: Phase,
+    remaining_ms: u64,
+    completed_work_cycles: u32,
+    pause: Option<PauseReason>,
+    manual: bool,
+    last_external: Option<ExternalWindow>,
+    last_tick: Option<Tick>,
+    open_distraction: Option<OpenDistraction>,
+    distractions: Vec<Distraction>,
+    pure_work_ms: u64,
+    paused_ms: u64,
+    break_ms: u64,
+}
+
+impl Engine {
+    pub fn new(settings: Settings) -> Self {
+        let durations = Durations::from_settings(&settings);
+        let remaining_ms = durations.work_ms;
+        Self {
+            settings,
+            durations,
+            phase: Phase::Ready,
+            remaining_ms,
+            completed_work_cycles: 0,
+            pause: None,
+            manual: false,
+            last_external: None,
+            last_tick: None,
+            open_distraction: None,
+            distractions: Vec::new(),
+            pure_work_ms: 0,
+            paused_ms: 0,
+            break_ms: 0,
+        }
+    }
+
+    pub fn settings(&self) -> Settings {
+        self.settings.clone()
+    }
+
+    pub fn start(&mut self) -> Result<(), String> {
+        if self.phase != Phase::Ready {
+            return Err("Сессия уже идёт".into());
+        }
+        self.clear_counters();
+        self.phase = Phase::Working;
+        self.remaining_ms = self.durations.work_ms;
+        self.pause = None;
+        self.manual = false;
+        Ok(())
+    }
+
+    pub fn stop(&mut self) -> Result<SessionSummary, String> {
+        if self.phase == Phase::Ready {
+            return Err("Сессия не запущена".into());
+        }
+        self.close_distraction();
+        let summary = self.build_summary();
+        self.clear_counters();
+        self.phase = Phase::Ready;
+        self.pause = None;
+        self.manual = false;
+        self.remaining_ms = self.durations.work_ms;
+        Ok(summary)
+    }
+
+    pub fn pause_manual(&mut self) -> Result<(), String> {
+        if self.phase == Phase::Ready {
+            return Err("Сессия не запущена".into());
+        }
+        if !self.manual {
+            self.close_distraction();
+            self.manual = true;
+            self.pause = Some(PauseReason::Manual);
+        }
+        Ok(())
+    }
+
+    pub fn resume_manual(&mut self) -> Result<(), String> {
+        if self.phase == Phase::Ready {
+            return Err("Сессия не запущена".into());
+        }
+        if self.manual {
+            self.manual = false;
+            if self.pause == Some(PauseReason::Manual) {
+                self.pause = None;
+            }
+            self.replay_last_sample();
+        }
+        Ok(())
+    }
+
+    pub fn skip_phase(&mut self) -> Result<(), String> {
+        if self.phase == Phase::Ready {
+            return Err("Сессия не запущена".into());
+        }
+        self.close_distraction();
+        self.manual = false;
+        self.pause = None;
+        match self.phase {
+            Phase::Working => self.complete_work(),
+            Phase::ShortBreak | Phase::LongBreak => {
+                self.phase = Phase::Working;
+                self.remaining_ms = self.durations.work_ms;
+            }
+            Phase::Ready => unreachable!(),
+        }
+        Ok(())
+    }
+
+    /// Blacklist and idle threshold apply immediately. Durations apply on the next phase.
+    pub fn apply_settings(&mut self, settings: Settings) {
+        self.durations = Durations::from_settings(&settings);
+        self.settings = settings;
+        if self.phase == Phase::Ready {
+            self.remaining_ms = self.durations.work_ms;
+            return;
+        }
+        self.replay_last_sample();
+    }
+
+    pub fn on_tick(&mut self, tick: Tick) {
+        if self.phase == Phase::Ready {
+            return;
+        }
+        if !tick.foreground.is_self {
+            self.last_external = Some(ExternalWindow {
+                exe: tick.foreground.exe.clone(),
+                title: tick.foreground.title.clone(),
+            });
+        }
+        self.last_tick = Some(tick.clone());
+        if tick.elapsed_ms > MAX_TICK_MS {
+            return;
+        }
+        let dt = tick.elapsed_ms;
+        if self.manual {
+            self.pause = Some(PauseReason::Manual);
+            self.paused_ms += dt;
+            return;
+        }
+        match self.phase {
+            Phase::Ready => {}
+            Phase::Working => self.tick_work(dt, &tick),
+            Phase::ShortBreak | Phase::LongBreak => self.tick_break(dt),
+        }
+    }
+
+    pub fn snapshot(&self) -> SessionSnapshot {
+        let (pause_app, pause_title) = if let Some(open) = &self.open_distraction {
+            (open.app.clone(), open.title.clone())
+        } else if matches!(self.pause, Some(PauseReason::Idle | PauseReason::Blacklist)) {
+            self.external_names()
+        } else {
+            (String::new(), String::new())
+        };
+        SessionSnapshot {
+            phase: self.phase,
+            running: self.phase != Phase::Ready,
+            remaining_ms: if self.phase == Phase::Ready {
+                self.durations.work_ms
+            } else {
+                self.remaining_ms
+            },
+            phase_total_ms: self.phase_total_ms(),
+            pause: self.pause,
+            pause_app,
+            pause_title,
+            completed_pomodoros: self.completed_work_cycles,
+            cycle_index: self.cycle_index(),
+            cycles_in_set: self.durations.cycles.max(1),
+            pure_work_ms: self.pure_work_ms,
+            paused_ms: self.paused_ms,
+            break_ms: self.break_ms,
+            reminder_visible: self.phase == Phase::Working
+                && matches!(self.pause, Some(PauseReason::Idle | PauseReason::Blacklist)),
+        }
+    }
+
+    fn replay_last_sample(&mut self) {
+        if let Some(mut tick) = self.last_tick.clone() {
+            tick.elapsed_ms = 0;
+            self.on_tick(tick);
+        }
+    }
+
+    fn tick_work(&mut self, dt: u64, tick: &Tick) {
+        if self.external_is_blacklisted() {
+            let (app, title) = self.external_names();
+            self.enter_distraction(PauseReason::Blacklist, app, title, dt);
+            return;
+        }
+        if tick.idle_ms > self.idle_threshold_ms() {
+            let (app, title) = self.external_names();
+            self.enter_distraction(PauseReason::Idle, app, title, dt);
+            return;
+        }
+        // Idle already ended, but our own window is still in front. A click on the
+        // reminder is not a return to the task.
+        if self.pause == Some(PauseReason::Idle) && tick.foreground.is_self {
+            let (app, title) = if let Some(open) = &self.open_distraction {
+                (open.app.clone(), open.title.clone())
+            } else {
+                self.external_names()
+            };
+            self.enter_distraction(PauseReason::Idle, app, title, dt);
+            return;
+        }
+        self.pause = None;
+        self.close_distraction();
+        self.add_work(dt);
+    }
+
+    fn tick_break(&mut self, dt: u64) {
+        self.close_distraction();
+        self.pause = None;
+        let step = dt.min(self.remaining_ms);
+        self.remaining_ms -= step;
+        self.break_ms += step;
+        if self.remaining_ms == 0 {
+            self.phase = Phase::Working;
+            self.remaining_ms = self.durations.work_ms;
+            self.manual = false;
+        }
+    }
+
+    fn add_work(&mut self, dt: u64) {
+        let step = dt.min(self.remaining_ms);
+        self.remaining_ms -= step;
+        self.pure_work_ms += step;
+        if self.remaining_ms == 0 {
+            self.complete_work();
+        }
+    }
+
+    fn complete_work(&mut self) {
+        self.completed_work_cycles += 1;
+        self.pause = None;
+        self.manual = false;
+        let cycles = self.durations.cycles.max(1);
+        if self.completed_work_cycles.is_multiple_of(cycles) {
+            self.phase = Phase::LongBreak;
+            self.remaining_ms = self.durations.long_ms;
+        } else {
+            self.phase = Phase::ShortBreak;
+            self.remaining_ms = self.durations.short_ms;
+        }
+    }
+
+    fn enter_distraction(&mut self, reason: PauseReason, app: String, title: String, dt: u64) {
+        self.pause = Some(reason);
+        self.paused_ms += dt;
+        let same = self
+            .open_distraction
+            .as_ref()
+            .is_some_and(|open| open.reason == reason && open.app == app);
+        if !same {
+            self.close_distraction();
+            self.open_distraction = Some(OpenDistraction {
+                reason,
+                app,
+                title,
+                duration_ms: 0,
+            });
+        }
+        if let Some(open) = self.open_distraction.as_mut() {
+            open.duration_ms += dt;
+        }
+    }
+
+    fn close_distraction(&mut self) {
+        if let Some(open) = self.open_distraction.take() {
+            if open.duration_ms > 0 {
+                self.distractions.push(Distraction {
+                    reason: open.reason,
+                    app: open.app,
+                    title: open.title,
+                    duration_ms: open.duration_ms,
+                });
+            }
+        }
+    }
+
+    fn idle_threshold_ms(&self) -> u64 {
+        self.settings.idle_threshold_seconds.saturating_mul(1_000)
+    }
+
+    fn external_is_blacklisted(&self) -> bool {
+        let Some(window) = &self.last_external else {
+            return false;
+        };
+        is_blacklisted(&self.settings, &window.exe, &window.title)
+    }
+
+    fn external_names(&self) -> (String, String) {
+        match &self.last_external {
+            Some(window) => (
+                display_app(&window.exe, &window.title),
+                window.title.clone(),
+            ),
+            None => ("неизвестно".into(), String::new()),
+        }
+    }
+
+    fn phase_total_ms(&self) -> u64 {
+        match self.phase {
+            Phase::Ready | Phase::Working => self.durations.work_ms,
+            Phase::ShortBreak => self.durations.short_ms,
+            Phase::LongBreak => self.durations.long_ms,
+        }
+    }
+
+    fn cycle_index(&self) -> u32 {
+        let cycles = self.durations.cycles.max(1);
+        match self.phase {
+            Phase::Working | Phase::Ready => self.completed_work_cycles % cycles + 1,
+            Phase::ShortBreak | Phase::LongBreak => {
+                if self.completed_work_cycles == 0 {
+                    1
+                } else {
+                    (self.completed_work_cycles - 1) % cycles + 1
+                }
+            }
+        }
+    }
+
+    fn build_summary(&self) -> SessionSummary {
+        SessionSummary {
+            pure_work_ms: self.pure_work_ms,
+            paused_ms: self.paused_ms,
+            break_ms: self.break_ms,
+            completed_pomodoros: self.completed_work_cycles,
+            distractions: self.distractions.clone(),
+            apps: aggregate(&self.distractions),
+        }
+    }
+
+    fn clear_counters(&mut self) {
+        self.completed_work_cycles = 0;
+        self.open_distraction = None;
+        self.distractions.clear();
+        self.pure_work_ms = 0;
+        self.paused_ms = 0;
+        self.break_ms = 0;
+        self.last_external = None;
+        self.last_tick = None;
+    }
+}
+
+pub fn normalize_settings(mut settings: Settings) -> Result<Settings, String> {
+    if !(1..=180).contains(&settings.work_minutes) {
+        return Err("Работа: от 1 до 180 минут".into());
+    }
+    if !(1..=180).contains(&settings.short_break_minutes) {
+        return Err("Короткий перерыв: от 1 до 180 минут".into());
+    }
+    if !(1..=180).contains(&settings.long_break_minutes) {
+        return Err("Длинный перерыв: от 1 до 180 минут".into());
+    }
+    if !(1..=12).contains(&settings.cycles_before_long_break) {
+        return Err("Циклов до длинного перерыва: от 1 до 12".into());
+    }
+    if !(10..=3_600).contains(&settings.idle_threshold_seconds) {
+        return Err("Порог простоя: от 10 до 3600 секунд".into());
+    }
+    settings.processes = unique_strings(
+        settings
+            .processes
+            .into_iter()
+            .map(|item| item.trim().to_ascii_lowercase()),
+    );
+    settings.title_keywords = unique_strings(
+        settings
+            .title_keywords
+            .into_iter()
+            .map(|item| item.trim().to_lowercase())
+            .filter(|item| item.chars().count() >= 2),
+    );
+    Ok(settings)
+}
+
+fn is_blacklisted(settings: &Settings, exe: &str, title: &str) -> bool {
+    let exe = exe.to_ascii_lowercase();
+    if settings.processes.iter().any(|process| process == &exe) {
+        return true;
+    }
+    let title = title.to_lowercase();
+    settings
+        .title_keywords
+        .iter()
+        .any(|keyword| !keyword.is_empty() && title.contains(keyword))
+}
+
+fn display_app(exe: &str, title: &str) -> String {
+    let exe = exe.trim();
+    if !exe.is_empty() {
+        return exe.to_ascii_lowercase();
+    }
+    let title = title.trim();
+    if !title.is_empty() {
+        title.to_string()
+    } else {
+        "неизвестно".into()
+    }
+}
+
+fn unique_strings<I>(items: I) -> Vec<String>
+where
+    I: Iterator<Item = String>,
+{
+    let mut out = Vec::new();
+    for item in items {
+        if item.is_empty() || out.iter().any(|existing| existing == &item) {
+            continue;
+        }
+        out.push(item);
+    }
+    out
+}
+
+fn aggregate(distractions: &[Distraction]) -> Vec<AppTotal> {
+    let mut apps = Vec::<AppTotal>::new();
+    for distraction in distractions {
+        if let Some(existing) = apps.iter_mut().find(|app| app.app == distraction.app) {
+            existing.duration_ms += distraction.duration_ms;
+            existing.count += 1;
+        } else {
+            apps.push(AppTotal {
+                app: distraction.app.clone(),
+                duration_ms: distraction.duration_ms,
+                count: 1,
+            });
+        }
+    }
+    apps.sort_by(|left, right| {
+        right
+            .duration_ms
+            .cmp(&left.duration_ms)
+            .then(left.app.cmp(&right.app))
+    });
+    apps
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_settings() -> Settings {
+        Settings {
+            work_minutes: 1,
+            short_break_minutes: 1,
+            long_break_minutes: 1,
+            cycles_before_long_break: 4,
+            idle_threshold_seconds: 180,
+            processes: vec!["discord.exe".into(), "steam.exe".into()],
+            title_keywords: vec!["youtube".into(), "vk.com".into()],
+        }
+    }
+
+    fn engine() -> Engine {
+        Engine::new(test_settings())
+    }
+
+    fn started() -> Engine {
+        let mut engine = engine();
+        engine.start().unwrap();
+        engine
+    }
+
+    fn sample(exe: &str, title: &str, is_self: bool) -> WindowSample {
+        WindowSample {
+            exe: exe.into(),
+            title: title.into(),
+            is_self,
+        }
+    }
+
+    fn tick(engine: &mut Engine, elapsed: u64, idle_ms: u64, exe: &str, title: &str, is_self: bool) {
+        engine.on_tick(Tick {
+            elapsed_ms: elapsed,
+            idle_ms,
+            foreground: sample(exe, title, is_self),
+        });
+    }
+
+    fn finish_current(engine: &mut Engine) {
+        engine.remaining_ms = 1_000;
+        tick(engine, 1_000, 0, "code.exe", "notes", false);
+    }
+
+    #[test]
+    fn default_settings_match_the_plan() {
+        let settings = Settings::default();
+        assert_eq!(settings.work_minutes, 25);
+        assert_eq!(settings.short_break_minutes, 5);
+        assert_eq!(settings.long_break_minutes, 15);
+        assert_eq!(settings.cycles_before_long_break, 4);
+        assert_eq!(settings.idle_threshold_seconds, 180);
+        for process in [
+            "steam.exe",
+            "epicgameslauncher.exe",
+            "discord.exe",
+            "telegram.exe",
+        ] {
+            assert!(settings.processes.iter().any(|item| item == process));
+        }
+        for keyword in [
+            "youtube",
+            "twitch",
+            "instagram",
+            "tiktok",
+            "vk.com",
+            "twitter",
+        ] {
+            assert!(settings.title_keywords.iter().any(|item| item == keyword));
+        }
+        assert!(!settings.processes.iter().any(|item| item == "chrome.exe"));
+        assert!(!settings.processes.iter().any(|item| item == "msedge.exe"));
+        assert!(!settings.processes.iter().any(|item| item == "firefox.exe"));
+    }
+
+    #[test]
+    fn work_tick_reduces_remaining_and_adds_pure_time() {
+        let mut engine = started();
+        tick(&mut engine, 1_000, 0, "code.exe", "notes", false);
+        let snap = engine.snapshot();
+        assert_eq!(snap.phase, Phase::Working);
+        assert_eq!(snap.remaining_ms, 59_000);
+        assert_eq!(snap.pure_work_ms, 1_000);
+        assert_eq!(snap.pause, None);
+        assert!(!snap.reminder_visible);
+        assert_eq!(snap.cycle_index, 1);
+    }
+
+    #[test]
+    fn our_window_does_not_pause_an_active_session() {
+        let mut engine = started();
+        tick(&mut engine, 1_000, 0, "code.exe", "notes", false);
+        tick(&mut engine, 1_000, 0, "disciplina.exe", "Дисциплина", true);
+        let snap = engine.snapshot();
+        assert_eq!(snap.pause, None);
+        assert_eq!(snap.pure_work_ms, 2_000);
+        assert_eq!(snap.remaining_ms, 58_000);
+    }
+
+    #[test]
+    fn gap_over_two_seconds_is_ignored_and_two_seconds_count() {
+        let mut engine = started();
+        tick(&mut engine, 2_001, 0, "code.exe", "notes", false);
+        assert_eq!(engine.snapshot().pure_work_ms, 0);
+        assert_eq!(engine.snapshot().remaining_ms, 60_000);
+        tick(&mut engine, 2_000, 0, "code.exe", "notes", false);
+        assert_eq!(engine.snapshot().pure_work_ms, 2_000);
+        assert_eq!(engine.snapshot().remaining_ms, 58_000);
+    }
+
+    #[test]
+    fn blacklist_process_pauses_and_self_window_does_not_resume() {
+        let mut engine = started();
+        tick(&mut engine, 1_000, 0, "Discord.exe", "friends", false);
+        let snap = engine.snapshot();
+        assert_eq!(snap.pause, Some(PauseReason::Blacklist));
+        assert_eq!(snap.pause_app, "discord.exe");
+        assert!(snap.reminder_visible);
+        assert_eq!(snap.pure_work_ms, 0);
+        assert_eq!(snap.remaining_ms, 60_000);
+        tick(
+            &mut engine,
+            1_000,
+            0,
+            "disciplina.exe",
+            "YouTube — Дисциплина",
+            true,
+        );
+        let snap = engine.snapshot();
+        assert_eq!(snap.pause, Some(PauseReason::Blacklist));
+        assert_eq!(snap.pause_app, "discord.exe");
+        assert_eq!(snap.remaining_ms, 60_000);
+        assert_eq!(snap.paused_ms, 2_000);
+    }
+
+    #[test]
+    fn title_keyword_pauses_case_insensitive() {
+        let mut engine = started();
+        tick(
+            &mut engine,
+            1_000,
+            0,
+            "chrome.exe",
+            "Rust tutorial - YouTube",
+            false,
+        );
+        assert_eq!(
+            engine.snapshot().pause,
+            Some(PauseReason::Blacklist)
+        );
+        assert_eq!(engine.snapshot().pause_app, "chrome.exe");
+        tick(&mut engine, 1_000, 0, "chrome.exe", "Wikipedia", false);
+        assert_eq!(engine.snapshot().pause, None);
+        assert_eq!(engine.snapshot().pure_work_ms, 1_000);
+    }
+
+    #[test]
+    fn idle_pauses_only_above_threshold_and_click_on_reminder_does_not_resume() {
+        let mut engine = started();
+        tick(&mut engine, 1_000, 180_000, "code.exe", "notes", false);
+        assert_eq!(engine.snapshot().pause, None);
+        tick(&mut engine, 1_000, 180_001, "code.exe", "notes", false);
+        assert_eq!(engine.snapshot().pause, Some(PauseReason::Idle));
+        assert_eq!(engine.snapshot().pause_app, "code.exe");
+        assert!(engine.snapshot().reminder_visible);
+        tick(&mut engine, 1_000, 0, "disciplina.exe", "Вернись к задаче", true);
+        assert_eq!(engine.snapshot().pause, Some(PauseReason::Idle));
+        assert_eq!(engine.snapshot().pure_work_ms, 1_000);
+        tick(&mut engine, 1_000, 0, "code.exe", "notes", false);
+        assert_eq!(engine.snapshot().pause, None);
+        assert_eq!(engine.snapshot().pure_work_ms, 2_000);
+        assert!(!engine.snapshot().reminder_visible);
+    }
+
+    #[test]
+    fn blacklist_wins_over_idle_then_idle_takes_over_on_a_clean_window() {
+        let mut engine = started();
+        tick(&mut engine, 1_000, 500_000, "discord.exe", "chat", false);
+        assert_eq!(engine.snapshot().pause, Some(PauseReason::Blacklist));
+        tick(&mut engine, 1_000, 500_000, "code.exe", "notes", false);
+        assert_eq!(engine.snapshot().pause, Some(PauseReason::Idle));
+        assert_eq!(engine.snapshot().pause_app, "code.exe");
+        let summary = engine.stop().unwrap();
+        assert_eq!(summary.distractions.len(), 2);
+        assert_eq!(summary.distractions[0].reason, PauseReason::Blacklist);
+        assert_eq!(summary.distractions[1].reason, PauseReason::Idle);
+    }
+
+    #[test]
+    fn break_ignores_blacklist_and_idle() {
+        let mut engine = started();
+        finish_current(&mut engine);
+        assert_eq!(engine.snapshot().phase, Phase::ShortBreak);
+        assert_eq!(engine.snapshot().completed_pomodoros, 1);
+        tick(&mut engine, 1_000, 500_000, "discord.exe", "YouTube", false);
+        let snap = engine.snapshot();
+        assert_eq!(snap.phase, Phase::ShortBreak);
+        assert_eq!(snap.pause, None);
+        assert!(!snap.reminder_visible);
+        assert_eq!(snap.break_ms, 1_000);
+        assert_eq!(snap.paused_ms, 0);
+        assert!(engine.distractions.is_empty());
+    }
+
+    #[test]
+    fn fourth_cycle_enters_long_break_then_returns_to_work() {
+        let mut engine = started();
+        for expected in 1..=3 {
+            finish_current(&mut engine);
+            assert_eq!(engine.snapshot().phase, Phase::ShortBreak);
+            assert_eq!(engine.snapshot().completed_pomodoros, expected);
+            finish_current(&mut engine);
+            assert_eq!(engine.snapshot().phase, Phase::Working);
+        }
+        finish_current(&mut engine);
+        assert_eq!(engine.snapshot().phase, Phase::LongBreak);
+        assert_eq!(engine.snapshot().completed_pomodoros, 4);
+        assert_eq!(engine.snapshot().cycle_index, 4);
+        finish_current(&mut engine);
+        assert_eq!(engine.snapshot().phase, Phase::Working);
+        assert_eq!(engine.snapshot().cycle_index, 1);
+        assert_eq!(engine.snapshot().completed_pomodoros, 4);
+    }
+
+    #[test]
+    fn skip_does_not_count_remaining_as_pure_work() {
+        let mut engine = started();
+        tick(&mut engine, 1_000, 0, "code.exe", "notes", false);
+        engine.skip_phase().unwrap();
+        let snap = engine.snapshot();
+        assert_eq!(snap.phase, Phase::ShortBreak);
+        assert_eq!(snap.pure_work_ms, 1_000);
+        assert_eq!(snap.completed_pomodoros, 1);
+        assert_eq!(snap.remaining_ms, 60_000);
+        engine.skip_phase().unwrap();
+        assert_eq!(engine.snapshot().phase, Phase::Working);
+        assert_eq!(engine.snapshot().completed_pomodoros, 1);
+        assert_eq!(engine.snapshot().remaining_ms, 60_000);
+    }
+
+    #[test]
+    fn manual_pause_does_not_record_distraction() {
+        let mut engine = started();
+        tick(&mut engine, 1_000, 0, "discord.exe", "chat", false);
+        engine.pause_manual().unwrap();
+        tick(&mut engine, 5_000, 0, "discord.exe", "chat", false);
+        tick(&mut engine, 1_000, 0, "code.exe", "notes", false);
+        let summary = engine.stop().unwrap();
+        assert_eq!(summary.distractions.len(), 1);
+        assert_eq!(summary.distractions[0].duration_ms, 1_000);
+        assert_eq!(summary.paused_ms, 2_000);
+        assert_eq!(summary.pure_work_ms, 0);
+    }
+
+    #[test]
+    fn resume_manual_reapplies_blacklist_without_a_fake_return() {
+        let mut engine = started();
+        tick(&mut engine, 1_000, 0, "discord.exe", "chat", false);
+        engine.pause_manual().unwrap();
+        assert_eq!(engine.snapshot().pause, Some(PauseReason::Manual));
+        assert!(!engine.snapshot().reminder_visible);
+        engine.resume_manual().unwrap();
+        assert_eq!(engine.snapshot().pause, Some(PauseReason::Blacklist));
+        assert!(engine.snapshot().reminder_visible);
+    }
+
+    #[test]
+    fn partial_tick_does_not_spill_into_the_next_phase() {
+        let mut engine = started();
+        engine.remaining_ms = 500;
+        tick(&mut engine, 2_000, 0, "code.exe", "notes", false);
+        let snap = engine.snapshot();
+        assert_eq!(snap.phase, Phase::ShortBreak);
+        assert_eq!(snap.pure_work_ms, 500);
+        assert_eq!(snap.break_ms, 0);
+        assert_eq!(snap.remaining_ms, 60_000);
+    }
+
+    #[test]
+    fn distractions_merge_by_app_and_split_when_the_app_changes() {
+        let mut engine = started();
+        tick(&mut engine, 1_000, 400_000, "code.exe", "Chapter 1", false);
+        tick(&mut engine, 1_000, 400_000, "CODE.EXE", "Chapter 2", false);
+        tick(&mut engine, 1_000, 0, "code.exe", "Chapter 2", false);
+        tick(&mut engine, 1_000, 0, "discord.exe", "chat", false);
+        tick(&mut engine, 1_000, 0, "steam.exe", "store", false);
+        let summary = engine.stop().unwrap();
+        assert_eq!(summary.pure_work_ms, 1_000);
+        assert_eq!(summary.distractions.len(), 3);
+        assert_eq!(summary.distractions[0].app, "code.exe");
+        assert_eq!(summary.distractions[0].title, "Chapter 1");
+        assert_eq!(summary.distractions[0].duration_ms, 2_000);
+        assert_eq!(summary.apps.len(), 3);
+        assert_eq!(summary.apps[0].app, "code.exe");
+        assert_eq!(summary.apps[0].duration_ms, 2_000);
+        assert_eq!(summary.apps[0].count, 1);
+        assert_eq!(summary.apps[1].app, "discord.exe");
+        assert_eq!(summary.apps[2].app, "steam.exe");
+        assert!(!engine.snapshot().running);
+        assert!(engine.stop().is_err());
+    }
+
+    #[test]
+    fn repeated_visits_to_the_same_app_stay_separate_events() {
+        let mut engine = started();
+        tick(&mut engine, 1_000, 0, "discord.exe", "a", false);
+        tick(&mut engine, 1_000, 0, "code.exe", "notes", false);
+        tick(&mut engine, 1_000, 0, "discord.exe", "b", false);
+        let summary = engine.stop().unwrap();
+        assert_eq!(summary.distractions.len(), 2);
+        let discord = summary
+            .apps
+            .iter()
+            .find(|app| app.app == "discord.exe")
+            .unwrap();
+        assert_eq!(discord.duration_ms, 2_000);
+        assert_eq!(discord.count, 2);
+    }
+
+    #[test]
+    fn durations_apply_on_the_next_phase_and_threshold_applies_now() {
+        let mut engine = started();
+        let mut settings = engine.settings();
+        settings.work_minutes = 10;
+        settings.short_break_minutes = 2;
+        engine.apply_settings(settings);
+        assert_eq!(engine.snapshot().remaining_ms, 60_000);
+        finish_current(&mut engine);
+        assert_eq!(engine.snapshot().phase, Phase::ShortBreak);
+        assert_eq!(engine.snapshot().remaining_ms, 120_000);
+        finish_current(&mut engine);
+        assert_eq!(engine.snapshot().phase, Phase::Working);
+        assert_eq!(engine.snapshot().remaining_ms, 600_000);
+
+        let mut engine = started();
+        tick(&mut engine, 1_000, 15_000, "code.exe", "notes", false);
+        assert_eq!(engine.snapshot().pause, None);
+        let mut settings = engine.settings();
+        settings.idle_threshold_seconds = 10;
+        engine.apply_settings(settings);
+        assert_eq!(engine.snapshot().pause, Some(PauseReason::Idle));
+    }
+
+    #[test]
+    fn normalize_settings_rejects_zero_and_canonicalizes_lists() {
+        let mut settings = Settings::default();
+        settings.work_minutes = 0;
+        assert!(normalize_settings(settings).is_err());
+
+        let mut settings = Settings::default();
+        settings.idle_threshold_seconds = 9;
+        assert!(normalize_settings(settings).is_err());
+
+        let mut settings = Settings::default();
+        settings.processes = vec![" Discord.EXE ".into(), "discord.exe".into(), " ".into()];
+        settings.title_keywords = vec![" YouTube ".into(), "a".into(), "youtube".into()];
+        let settings = normalize_settings(settings).unwrap();
+        assert_eq!(settings.processes, vec!["discord.exe".to_string()]);
+        assert_eq!(settings.title_keywords, vec!["youtube".to_string()]);
+    }
+
+    #[test]
+    fn start_twice_is_rejected() {
+        let mut engine = started();
+        assert!(engine.start().is_err());
+    }
+}

@@ -1,0 +1,61 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { SessionRecord, SessionSnapshot, Settings } from "./types";
+
+export function getState(): Promise<SessionSnapshot> {
+  return invoke("get_state");
+}
+
+export function getSettings(): Promise<Settings> {
+  return invoke("get_settings");
+}
+
+export function getHistory(): Promise<SessionRecord[]> {
+  return invoke("get_history");
+}
+
+export function startSession(): Promise<SessionSnapshot> {
+  return invoke("start_session");
+}
+
+export function stopSession(): Promise<SessionRecord> {
+  return invoke("stop_session");
+}
+
+export function pauseManual(): Promise<SessionSnapshot> {
+  return invoke("pause_manual");
+}
+
+export function resumeManual(): Promise<SessionSnapshot> {
+  return invoke("resume_manual");
+}
+
+export function skipPhase(): Promise<SessionSnapshot> {
+  return invoke("skip_phase");
+}
+
+export function saveSettings(settings: Settings): Promise<Settings> {
+  return invoke("save_settings", { settings });
+}
+
+export function onState(
+  handler: (snapshot: SessionSnapshot) => void,
+): Promise<UnlistenFn> {
+  return listen<SessionSnapshot>("session://state", (event) => {
+    handler(event.payload);
+  });
+}
+
+export function onSummary(
+  handler: (record: SessionRecord) => void,
+): Promise<UnlistenFn> {
+  return listen<SessionRecord>("session://summary", (event) => {
+    handler(event.payload);
+  });
+}
+
+export function errorText(error: unknown): string {
+  if (typeof error === "string") return error;
+  if (error instanceof Error && error.message) return error.message;
+  return "Не удалось выполнить команду";
+}

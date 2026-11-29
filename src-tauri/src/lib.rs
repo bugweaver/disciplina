@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use tauri::{
-    AppHandle, Emitter, Manager, State, WindowEvent,
+    AppHandle, Emitter, Manager, State, WebviewWindowBuilder, WindowEvent,
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
@@ -366,11 +366,17 @@ pub fn run() {
                 reminder_shown: AtomicBool::new(false),
             });
             install_tray(app)?;
-            install_window_behavior(app);
             let handle = app.handle().clone();
             std::thread::Builder::new()
                 .name("disciplina-monitor".into())
                 .spawn(move || monitor_loop(handle))?;
+            // Windows are created after state is registered. Tauri otherwise opens
+            // them first, and the page can call get_state before manage().
+            let windows = app.config().app.windows.clone();
+            for config in &windows {
+                WebviewWindowBuilder::from_config(app.handle(), config)?.build()?;
+            }
+            install_window_behavior(app);
             let snap = lock_engine(&app.state::<Runtime>()).snapshot();
             publish(app.handle(), &snap);
             Ok(())

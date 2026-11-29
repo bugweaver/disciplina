@@ -235,17 +235,27 @@ export function SettingsScreen({ onReleaseClip }: { onReleaseClip: (id: string) 
         value={settings.cyclesBeforeLongBreak}
         onChange={(value) => update({ cyclesBeforeLongBreak: value })}
       />
-      <NumberField
-        label="Порог простоя, секунды"
-        min={10}
-        max={3600}
-        value={settings.idleThresholdSeconds}
-        onChange={(value) => update({ idleThresholdSeconds: value })}
-      />
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={settings.pauseOnIdle}
+          onChange={(event) => update({ pauseOnIdle: event.target.checked })}
+        />
+        Пауза при простое
+      </label>
+      {settings.pauseOnIdle && (
+        <NumberField
+          label="Порог простоя, секунды"
+          min={10}
+          max={3600}
+          value={settings.idleThresholdSeconds}
+          onChange={(value) => update({ idleThresholdSeconds: value })}
+        />
+      )}
       <p className="hint">
-        Длительности применяются со следующей фазы. Чёрный список и порог простоя —
-        сразу. Пока вы читаете и не трогаете мышь, таймер не должен срываться: по
-        умолчанию порог 3 минуты.
+        Длительности применяются со следующей фазы. Чёрный список — сразу. Пауза при
+        простое тоже, если она включена. По умолчанию порог 3 минуты, чтобы чтение без
+        мыши не срывало таймер.
       </p>
       <label>
         Процессы, по одному в строке
@@ -321,18 +331,28 @@ export function SettingsScreen({ onReleaseClip }: { onReleaseClip: (id: string) 
           ))}
         </ul>
       )}
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={settings.continuousMusic}
+          onChange={(event) => update({ continuousMusic: event.target.checked })}
+        />
+        Одна музыка на всю сессию
+      </label>
       <ClipSelect
-        label="Музыка работы"
+        label={settings.continuousMusic ? "Музыка" : "Музыка работы"}
         value={settings.workMusicId}
         clips={music}
         onChange={(workMusicId) => update({ workMusicId })}
       />
-      <ClipSelect
-        label="Музыка перерыва"
-        value={settings.breakMusicId}
-        clips={music}
-        onChange={(breakMusicId) => update({ breakMusicId })}
-      />
+      {!settings.continuousMusic && (
+        <ClipSelect
+          label="Музыка перерыва"
+          value={settings.breakMusicId}
+          clips={music}
+          onChange={(breakMusicId) => update({ breakMusicId })}
+        />
+      )}
       <ClipSelect
         label="Звук конца фазы"
         value={settings.phaseEndSoundId}
@@ -361,7 +381,9 @@ export function SettingsScreen({ onReleaseClip }: { onReleaseClip: (id: string) 
       </label>
       <p className="hint">
         Файлы сохраняются сразу. Цикл, назначение и громкость — кнопкой «Сохранить».
-        Музыка работы и перерыва ставится на паузу вместе с таймером.
+        Одна музыка на всю сессию играет и на перерыве с того же места. Включите
+        «Зациклить» у дорожки, чтобы она не заканчивалась. Пауза таймера ставит музыку
+        на паузу.
       </p>
 
       {error && <p className="error">{error}</p>}

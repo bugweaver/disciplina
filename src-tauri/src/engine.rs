@@ -58,6 +58,10 @@ fn default_volume() -> u8 {
     80
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
@@ -66,6 +70,8 @@ pub struct Settings {
     pub long_break_minutes: u32,
     pub cycles_before_long_break: u32,
     pub idle_threshold_seconds: u64,
+    #[serde(default = "default_true")]
+    pub pause_on_idle: bool,
     pub processes: Vec<String>,
     pub title_keywords: Vec<String>,
     #[serde(default)]
@@ -80,6 +86,8 @@ pub struct Settings {
     pub reminder_sound_id: Option<String>,
     #[serde(default = "default_volume")]
     pub volume: u8,
+    #[serde(default)]
+    pub continuous_music: bool,
 }
 
 impl Default for Settings {
@@ -90,6 +98,7 @@ impl Default for Settings {
             long_break_minutes: 15,
             cycles_before_long_break: 4,
             idle_threshold_seconds: 180,
+            pause_on_idle: true,
             processes: vec![
                 "steam.exe".into(),
                 "steamwebhelper.exe".into(),
@@ -115,6 +124,7 @@ impl Default for Settings {
             phase_end_sound_id: None,
             reminder_sound_id: None,
             volume: default_volume(),
+            continuous_music: false,
         }
     }
 }
@@ -447,14 +457,17 @@ impl Engine {
             self.enter_distraction(PauseReason::Blacklist, app, title, dt);
             return;
         }
-        if tick.idle_ms > self.idle_threshold_ms() {
+        if self.settings.pause_on_idle && tick.idle_ms > self.idle_threshold_ms() {
             let (app, title) = self.external_names();
             self.enter_distraction(PauseReason::Idle, app, title, dt);
             return;
         }
         // Idle already ended, but our own window is still in front. A click on the
         // reminder is not a return to the task.
-        if self.pause == Some(PauseReason::Idle) && tick.foreground.is_self {
+        if self.settings.pause_on_idle
+            && self.pause == Some(PauseReason::Idle)
+            && tick.foreground.is_self
+        {
             let (app, title) = if let Some(open) = &self.open_distraction {
                 (open.app.clone(), open.title.clone())
             } else {
@@ -1098,6 +1111,27 @@ mod tests {
     }
 
     #[test]
+    fn disabled_idle_does_not_pause_and_clears_an_open_idle_pause() {
+        let mut engine = started();
+        let mut settings = engine.settings();
+        settings.pause_on_idle = false;
+        engine.apply_settings(settings);
+        tick(&mut engine, 1_000, 500_000, "code.exe", "notes", false);
+        assert_eq!(engine.snapshot().pause, None);
+        assert_eq!(engine.snapshot().pure_work_ms, 1_000);
+        assert!(!engine.snapshot().reminder_visible);
+
+        let mut engine = started();
+        tick(&mut engine, 1_000, 180_001, "code.exe", "notes", false);
+        assert_eq!(engine.snapshot().pause, Some(PauseReason::Idle));
+        let mut settings = engine.settings();
+        settings.pause_on_idle = false;
+        engine.apply_settings(settings);
+        assert_eq!(engine.snapshot().pause, None);
+        assert!(!engine.snapshot().reminder_visible);
+    }
+
+    #[test]
     fn normalize_settings_rejects_zero_and_canonicalizes_lists() {
         let mut settings = Settings::default();
         settings.work_minutes = 0;
@@ -1133,6 +1167,8 @@ mod tests {
         assert_eq!(settings.break_music_id, None);
         assert_eq!(settings.phase_end_sound_id, None);
         assert_eq!(settings.reminder_sound_id, None);
+        assert!(settings.pause_on_idle);
+        assert!(!settings.continuous_music);
     }
 
     #[test]

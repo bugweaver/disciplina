@@ -13,6 +13,7 @@
     "windows": [
       {
         "label": "main",
+        "create": false,
         "title": "Disciplina",
         "width": 440,
         "height": 760,
@@ -24,6 +25,7 @@
       },
       {
         "label": "reminder",
+        "create": false,
         "url": "index.html",
         "title": "Вернись к задаче",
         "width": 420,

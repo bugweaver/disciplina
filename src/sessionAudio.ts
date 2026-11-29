@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { audioPath, getSettings, onSettings } from "./api";
+import { audioPath, getSettings, onSettings, retry } from "./api";
 import type { AudioClip, AudioKind, Phase, SessionSnapshot, Settings } from "./types";
 
 const SILENT_WAV =
@@ -11,9 +11,9 @@ function timed(phase: Phase): boolean {
 }
 
 function musicId(settings: Settings, phase: Phase): string | null {
-  if (phase === "working") return settings.workMusicId;
-  if (phase === "shortBreak" || phase === "longBreak") return settings.breakMusicId;
-  return null;
+  if (phase !== "working" && phase !== "shortBreak" && phase !== "longBreak") return null;
+  if (settings.continuousMusic || phase === "working") return settings.workMusicId;
+  return settings.breakMusicId;
 }
 
 function findClip(
@@ -153,7 +153,7 @@ export function useSessionAudio(snap: SessionSnapshot | null) {
       });
     };
 
-    void getSettings()
+    void retry(getSettings)
       .then(apply)
       .catch(() => undefined);
     void onSettings((next) => apply(next)).then((stop) => {
@@ -191,7 +191,8 @@ export function useSessionAudio(snap: SessionSnapshot | null) {
       const clipChanged = music.dataset.clipId !== active.id;
       const becameRunning = !prev?.running;
       const phaseChanged = prev !== null && prev.phase !== snap.phase;
-      playClip(music, active, clipChanged || becameRunning || phaseChanged);
+      const restartForPhase = phaseChanged && !settings.continuousMusic;
+      playClip(music, active, clipChanged || becameRunning || restartForPhase);
     }
 
     const phaseClip = findClip(settings, settings.phaseEndSoundId, "sound");

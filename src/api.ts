@@ -72,6 +72,19 @@ export function onSettings(handler: (settings: Settings) => void): Promise<Unlis
   });
 }
 
+export async function retry<T>(action: () => Promise<T>, attempts = 8): Promise<T> {
+  let last: unknown;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    try {
+      return await action();
+    } catch (error) {
+      last = error;
+      await new Promise((resolve) => setTimeout(resolve, 40 * (attempt + 1)));
+    }
+  }
+  throw last;
+}
+
 export function errorText(error: unknown): string {
   if (typeof error === "string") return error;
   if (error instanceof Error && error.message) return error.message;

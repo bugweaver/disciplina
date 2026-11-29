@@ -18,6 +18,7 @@ export interface Settings {
   longBreakMinutes: number;
   cyclesBeforeLongBreak: number;
   idleThresholdSeconds: number;
+  pauseOnIdle: boolean;
   processes: string[];
   titleKeywords: string[];
   clips: AudioClip[];
@@ -26,6 +27,7 @@ export interface Settings {
   phaseEndSoundId: string | null;
   reminderSoundId: string | null;
   volume: number;
+  continuousMusic: boolean;
 }
 
 export interface Distraction {

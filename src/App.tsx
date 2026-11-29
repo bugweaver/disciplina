@@ -4,6 +4,7 @@ import {
   errorText,
   getHistory,
   getState,
+  retry,
   onState,
   onSummary,
   pauseManual,
@@ -42,7 +43,7 @@ function ReminderApp() {
     let alive = true;
     (async () => {
       try {
-        const initial = await getState();
+        const initial = await retry(getState);
         if (alive) setSnap(initial);
         const stop = await onState((next) => setSnap(next));
         if (!alive) stop();
@@ -75,7 +76,7 @@ function MainApp() {
     let alive = true;
     (async () => {
       try {
-        const [initial, past] = await Promise.all([getState(), getHistory()]);
+        const [initial, past] = await retry(() => Promise.all([getState(), getHistory()]));
         if (!alive) return;
         setSnap(initial);
         setHistory(past);

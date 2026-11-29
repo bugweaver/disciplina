@@ -3,18 +3,18 @@ mod monitor;
 mod store;
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use tauri::{
+    AppHandle, Emitter, Manager, State, WindowEvent,
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Emitter, Manager, State, WindowEvent,
 };
 
 use engine::{
-    normalize_settings, Engine, Phase, SessionRecord, SessionSnapshot, Settings, Tick,
+    AudioKind, Engine, Phase, SessionRecord, SessionSnapshot, Settings, Tick, normalize_settings,
 };
 
 struct Runtime {
@@ -179,8 +179,7 @@ fn skip_phase(app: AppHandle) -> Result<SessionSnapshot, String> {
     Ok(snap)
 }
 
-#[tauri::command]
-fn save_settings(app: AppHandle, settings: Settings) -> Result<Settings, String> {
+fn commit_settings(app: &AppHandle, settings: Settings) -> Result<Settings, String> {
     let settings = normalize_settings(settings)?;
     let runtime = app.state::<Runtime>();
     store::save_settings(&runtime.data_dir, &settings)?;
@@ -190,8 +189,79 @@ fn save_settings(app: AppHandle, settings: Settings) -> Result<Settings, String>
         engine.snapshot()
     };
     drop(runtime);
-    publish(&app, &snap);
+    let _ = app.emit("session://settings", &settings);
+    publish(app, &snap);
     Ok(settings)
+}
+
+fn clear_audio_id(slot: &mut Option<String>, id: &str) {
+    if slot.as_deref() == Some(id) {
+        *slot = None;
+    }
+}
+
+#[tauri::command]
+fn save_settings(app: AppHandle, settings: Settings) -> Result<Settings, String> {
+    commit_settings(&app, settings)
+}
+
+#[tauri::command]
+fn import_audio(app: AppHandle, path: String, kind: AudioKind) -> Result<Settings, String> {
+    let (mut settings, clip) = {
+        let runtime = app.state::<Runtime>();
+        let settings = lock_engine(&runtime).settings();
+        let source = PathBuf::from(&path);
+        let clip = store::import_audio_file(&runtime.data_dir, &source, kind)?;
+        (settings, clip)
+    };
+    settings.clips.push(clip.clone());
+    match commit_settings(&app, settings) {
+        Ok(settings) => Ok(settings),
+        Err(err) => {
+            let runtime = app.state::<Runtime>();
+            let _ = store::delete_audio_file(&runtime.data_dir, &clip.file_name);
+            Err(err)
+        }
+    }
+}
+
+#[tauri::command]
+fn delete_audio(app: AppHandle, id: String) -> Result<Settings, String> {
+    let (settings, file_name) = {
+        let runtime = app.state::<Runtime>();
+        let mut settings = lock_engine(&runtime).settings();
+        let Some(index) = settings.clips.iter().position(|clip| clip.id == id) else {
+            return Err("Запись не найдена".into());
+        };
+        let clip = settings.clips.remove(index);
+        clear_audio_id(&mut settings.work_music_id, &id);
+        clear_audio_id(&mut settings.break_music_id, &id);
+        clear_audio_id(&mut settings.phase_end_sound_id, &id);
+        clear_audio_id(&mut settings.reminder_sound_id, &id);
+        (settings, clip.file_name)
+    };
+    {
+        let runtime = app.state::<Runtime>();
+        store::delete_audio_file(&runtime.data_dir, &file_name)?;
+    }
+    commit_settings(&app, settings)
+}
+
+#[tauri::command]
+fn audio_path(state: State<Runtime>, file_name: String) -> Result<String, String> {
+    let settings = lock_engine(&state).settings();
+    if !settings
+        .clips
+        .iter()
+        .any(|clip| clip.file_name == file_name)
+    {
+        return Err("Файл не найден".into());
+    }
+    let path = store::clip_path(&state.data_dir, &file_name)?;
+    if !path.is_file() {
+        return Err("Файл не найден".into());
+    }
+    Ok(path.to_string_lossy().into_owned())
 }
 
 fn install_tray(app: &tauri::App) -> tauri::Result<()> {
@@ -201,7 +271,7 @@ fn install_tray(app: &tauri::App) -> tauri::Result<()> {
     let quit = MenuItem::with_id(app, "quit", "Выход", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show, &toggle, &stop, &quit])?;
     let mut tray = TrayIconBuilder::with_id("main-tray")
-        .tooltip("Дисциплина")
+        .tooltip("Disciplina")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
@@ -284,6 +354,7 @@ fn monitor_loop(app: AppHandle) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
@@ -313,7 +384,10 @@ pub fn run() {
             pause_manual,
             resume_manual,
             skip_phase,
-            save_settings
+            save_settings,
+            import_audio,
+            delete_audio,
+            audio_path
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

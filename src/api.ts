@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { SessionRecord, SessionSnapshot, Settings } from "./types";
+import type { AudioKind, SessionRecord, SessionSnapshot, Settings } from "./types";
 
 export function getState(): Promise<SessionSnapshot> {
   return invoke("get_state");
@@ -38,6 +38,18 @@ export function saveSettings(settings: Settings): Promise<Settings> {
   return invoke("save_settings", { settings });
 }
 
+export function importAudio(path: string, kind: AudioKind): Promise<Settings> {
+  return invoke("import_audio", { path, kind });
+}
+
+export function deleteAudio(id: string): Promise<Settings> {
+  return invoke("delete_audio", { id });
+}
+
+export function audioPath(fileName: string): Promise<string> {
+  return invoke("audio_path", { fileName });
+}
+
 export function onState(
   handler: (snapshot: SessionSnapshot) => void,
 ): Promise<UnlistenFn> {
@@ -50,6 +62,12 @@ export function onSummary(
   handler: (record: SessionRecord) => void,
 ): Promise<UnlistenFn> {
   return listen<SessionRecord>("session://summary", (event) => {
+    handler(event.payload);
+  });
+}
+
+export function onSettings(handler: (settings: Settings) => void): Promise<UnlistenFn> {
+  return listen<Settings>("session://settings", (event) => {
     handler(event.payload);
   });
 }

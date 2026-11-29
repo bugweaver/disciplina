@@ -6,7 +6,7 @@ export function ReminderScreen({ snap }: { snap: SessionSnapshot | null }) {
   const appName = snap?.pauseApp || "приложение из чёрного списка";
   return (
     <div className="reminder">
-      <p className="eyebrow">Дисциплина</p>
+      <p className="eyebrow">Disciplina</p>
       <h1>Вернись к задаче</h1>
       <p>{idle ? "Нет активности — таймер на паузе" : `Открыто: ${appName}`}</p>
       {!idle && snap?.pauseTitle && <p className="muted">{snap.pauseTitle}</p>}

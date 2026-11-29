@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Дисциплина",
+  "productName": "Disciplina",
   "version": "0.1.0",
   "identifier": "com.disciplina.app",
   "build": {
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Дисциплина",
+        "title": "Disciplina",
         "width": 440,
         "height": 760,
         "minWidth": 380,
@@ -40,7 +40,11 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": null,
+      "assetProtocol": {
+        "enable": true,
+        "scope": ["$APPDATA/audio/**", "$APPDATA/audio/*"]
+      }
     }
   },
   "bundle": {

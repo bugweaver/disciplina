@@ -2,6 +2,16 @@ export type Phase = "ready" | "working" | "shortBreak" | "longBreak";
 
 export type PauseReason = "manual" | "idle" | "blacklist";
 
+export type AudioKind = "music" | "sound";
+
+export interface AudioClip {
+  id: string;
+  name: string;
+  kind: AudioKind;
+  fileName: string;
+  loop: boolean;
+}
+
 export interface Settings {
   workMinutes: number;
   shortBreakMinutes: number;
@@ -10,6 +20,12 @@ export interface Settings {
   idleThresholdSeconds: number;
   processes: string[];
   titleKeywords: string[];
+  clips: AudioClip[];
+  workMusicId: string | null;
+  breakMusicId: string | null;
+  phaseEndSoundId: string | null;
+  reminderSoundId: string | null;
+  volume: number;
 }
 
 export interface Distraction {

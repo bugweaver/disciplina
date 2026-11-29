@@ -15,6 +15,7 @@ import {
 import { ReminderScreen } from "./ReminderScreen";
 import { SettingsScreen } from "./SettingsScreen";
 import { SummaryScreen } from "./SummaryScreen";
+import { useSessionAudio } from "./sessionAudio";
 import { TimerScreen } from "./TimerScreen";
 import type { SessionRecord, SessionSnapshot } from "./types";
 
@@ -66,6 +67,7 @@ function MainApp() {
   const [history, setHistory] = useState<SessionRecord[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const { primeWork, primeResume, releaseClip } = useSessionAudio(snap);
 
   useEffect(() => {
     let unlistenState: (() => void) | undefined;
@@ -123,9 +125,19 @@ function MainApp() {
         <TimerScreen
           snap={snap}
           busy={busy}
-          onStart={() => void run(async () => { await startSession(); })}
+          onStart={() =>
+            void run(async () => {
+              primeWork();
+              await startSession();
+            })
+          }
           onPause={() => void run(async () => { await pauseManual(); })}
-          onResume={() => void run(async () => { await resumeManual(); })}
+          onResume={() =>
+            void run(async () => {
+              primeResume();
+              await resumeManual();
+            })
+          }
           onStop={() =>
             void run(async () => {
               const summary = await stopSession();
@@ -138,7 +150,7 @@ function MainApp() {
         />
       )}
       {view === "timer" && !snap && <p className="loading">Загрузка…</p>}
-      {view === "settings" && <SettingsScreen />}
+      {view === "settings" && <SettingsScreen onReleaseClip={releaseClip} />}
       {view === "summary" && (
         <SummaryScreen
           record={record}

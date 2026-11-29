@@ -1,6 +1,11 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::engine::{SessionRecord, Settings};
+use crate::engine::{
+    AudioClip, AudioKind, SessionRecord, Settings, clean_audio_name, is_audio_extension,
+    is_stored_audio_file,
+};
 
 const HISTORY_LIMIT: usize = 100;
 
@@ -21,6 +26,71 @@ pub fn append_history(dir: &Path, record: &SessionRecord) -> Result<(), String> 
     history.insert(0, record.clone());
     history.truncate(HISTORY_LIMIT);
     write_json(&dir.join("history.json"), &history)
+}
+
+pub fn audio_dir(dir: &Path) -> PathBuf {
+    dir.join("audio")
+}
+
+pub fn clip_path(dir: &Path, file_name: &str) -> Result<PathBuf, String> {
+    if !is_stored_audio_file(file_name) {
+        return Err("Некорректное имя файла".into());
+    }
+    Ok(audio_dir(dir).join(file_name))
+}
+
+pub fn import_audio_file(dir: &Path, source: &Path, kind: AudioKind) -> Result<AudioClip, String> {
+    let meta = std::fs::metadata(source).map_err(|_| "Файл не найден".to_string())?;
+    if !meta.is_file() {
+        return Err("Нужен файл, а не папка".into());
+    }
+    if meta.len() == 0 {
+        return Err("Файл пустой".into());
+    }
+    let ext = source
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .filter(|ext| is_audio_extension(ext))
+        .ok_or_else(|| "Формат не поддерживается".to_string())?;
+    let ext = ext.to_ascii_lowercase();
+    let id = new_audio_id();
+    let file_name = format!("{id}.{ext}");
+    if !is_stored_audio_file(&file_name) {
+        return Err("Не удалось сохранить файл".into());
+    }
+    let dest_dir = audio_dir(dir);
+    std::fs::create_dir_all(&dest_dir).map_err(|err| err.to_string())?;
+    std::fs::copy(source, dest_dir.join(&file_name)).map_err(|err| err.to_string())?;
+    let stem = source
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    Ok(AudioClip {
+        id,
+        name: clean_audio_name(&stem),
+        kind,
+        file_name,
+        loop_playback: false,
+    })
+}
+
+pub fn delete_audio_file(dir: &Path, file_name: &str) -> Result<(), String> {
+    let path = clip_path(dir, file_name)?;
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
+fn new_audio_id() -> String {
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    format!("{nanos:x}{seq:x}")
 }
 
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
@@ -61,6 +131,32 @@ mod tests {
         };
         append_history(&dir, &record).unwrap();
         assert_eq!(load_history(&dir), vec![record]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn import_copies_audio_and_delete_removes_it() {
+        let dir = std::env::temp_dir().join(format!("disciplina-audio-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let src_dir = dir.join("src");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        let src = src_dir.join("rain.MP3");
+        std::fs::write(&src, b"not-really").unwrap();
+        let clip = import_audio_file(&dir, &src, AudioKind::Music).unwrap();
+        assert_eq!(clip.kind, AudioKind::Music);
+        assert_eq!(clip.name, "rain");
+        assert!(!clip.loop_playback);
+        assert!(clip.file_name.ends_with(".mp3"));
+        let stored = clip_path(&dir, &clip.file_name).unwrap();
+        assert_eq!(std::fs::read(&stored).unwrap(), b"not-really");
+        delete_audio_file(&dir, &clip.file_name).unwrap();
+        assert!(!stored.exists());
+        delete_audio_file(&dir, &clip.file_name).unwrap();
+
+        let notes = src_dir.join("notes.txt");
+        std::fs::write(&notes, b"x").unwrap();
+        assert!(import_audio_file(&dir, &notes, AudioKind::Sound).is_err());
+        assert!(clip_path(&dir, "../settings.json").is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

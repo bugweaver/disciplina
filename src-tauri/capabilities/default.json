@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "Окна таймера и напоминания",
   "windows": ["main", "reminder"],
-  "permissions": ["core:default"]
+  "permissions": ["core:default", "dialog:default"]
 }

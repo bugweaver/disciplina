@@ -27,7 +27,7 @@ export function TimerScreen({
   return (
     <>
       <header className="top">
-        <h1 className="brand">Дисциплина</h1>
+        <h1 className="brand">Disciplina</h1>
         <p className="phase">{phaseTitle(snap.phase)}</p>
       </header>
       <p className="time">{formatClock(snap.remainingMs)}</p>

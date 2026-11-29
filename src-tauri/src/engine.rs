@@ -34,6 +34,30 @@ pub struct Tick {
     pub foreground: WindowSample,
 }
 
+pub const AUDIO_EXTENSIONS: &[&str] = &["mp3", "wav", "ogg", "m4a", "aac", "flac", "webm"];
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum AudioKind {
+    Music,
+    Sound,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioClip {
+    pub id: String,
+    pub name: String,
+    pub kind: AudioKind,
+    pub file_name: String,
+    #[serde(rename = "loop")]
+    pub loop_playback: bool,
+}
+
+fn default_volume() -> u8 {
+    80
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
@@ -44,6 +68,18 @@ pub struct Settings {
     pub idle_threshold_seconds: u64,
     pub processes: Vec<String>,
     pub title_keywords: Vec<String>,
+    #[serde(default)]
+    pub clips: Vec<AudioClip>,
+    #[serde(default)]
+    pub work_music_id: Option<String>,
+    #[serde(default)]
+    pub break_music_id: Option<String>,
+    #[serde(default)]
+    pub phase_end_sound_id: Option<String>,
+    #[serde(default)]
+    pub reminder_sound_id: Option<String>,
+    #[serde(default = "default_volume")]
+    pub volume: u8,
 }
 
 impl Default for Settings {
@@ -73,7 +109,40 @@ impl Default for Settings {
                 "vk.com".into(),
                 "twitter".into(),
             ],
+            clips: Vec::new(),
+            work_music_id: None,
+            break_music_id: None,
+            phase_end_sound_id: None,
+            reminder_sound_id: None,
+            volume: default_volume(),
         }
+    }
+}
+
+pub fn is_audio_extension(ext: &str) -> bool {
+    let ext = ext.to_ascii_lowercase();
+    AUDIO_EXTENSIONS.contains(&ext.as_str())
+}
+
+/// Stored names are `{hex id}.{lowercase ext}` so a settings file cannot point outside `audio/`.
+pub fn is_stored_audio_file(name: &str) -> bool {
+    let Some((stem, ext)) = name.rsplit_once('.') else {
+        return false;
+    };
+    !stem.is_empty()
+        && stem.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && !ext.bytes().any(|byte| byte.is_ascii_uppercase())
+        && is_audio_extension(ext)
+        && !name.contains(['/', '\\'])
+}
+
+pub fn clean_audio_name(name: &str) -> String {
+    let cleaned: String = name.chars().filter(|ch| !ch.is_control()).collect();
+    let cleaned = cleaned.trim();
+    if cleaned.is_empty() {
+        "Аудио".to_string()
+    } else {
+        cleaned.chars().take(120).collect()
     }
 }
 
@@ -564,7 +633,48 @@ pub fn normalize_settings(mut settings: Settings) -> Result<Settings, String> {
             .map(|item| item.trim().to_lowercase())
             .filter(|item| item.chars().count() >= 2),
     );
+    settings.clips = normalize_clips(settings.clips);
+    settings.volume = settings.volume.min(100);
+    settings.work_music_id = assigned_id(settings.work_music_id, &settings.clips, AudioKind::Music);
+    settings.break_music_id =
+        assigned_id(settings.break_music_id, &settings.clips, AudioKind::Music);
+    settings.phase_end_sound_id = assigned_id(
+        settings.phase_end_sound_id,
+        &settings.clips,
+        AudioKind::Sound,
+    );
+    settings.reminder_sound_id = assigned_id(
+        settings.reminder_sound_id,
+        &settings.clips,
+        AudioKind::Sound,
+    );
     Ok(settings)
+}
+
+fn normalize_clips(clips: Vec<AudioClip>) -> Vec<AudioClip> {
+    let mut seen = std::collections::HashSet::new();
+    let mut kept = Vec::new();
+    for mut clip in clips {
+        let id = clip.id.trim().to_string();
+        if id.is_empty() || id.contains(['/', '\\']) || !seen.insert(id.clone()) {
+            continue;
+        }
+        if !is_stored_audio_file(&clip.file_name) {
+            continue;
+        }
+        clip.id = id;
+        clip.name = clean_audio_name(&clip.name);
+        kept.push(clip);
+    }
+    kept
+}
+
+fn assigned_id(id: Option<String>, clips: &[AudioClip], kind: AudioKind) -> Option<String> {
+    id.filter(|value| {
+        clips
+            .iter()
+            .any(|clip| clip.id == *value && clip.kind == kind)
+    })
 }
 
 fn is_blacklisted(settings: &Settings, exe: &str, title: &str) -> bool {
@@ -642,6 +752,7 @@ mod tests {
             idle_threshold_seconds: 180,
             processes: vec!["discord.exe".into(), "steam.exe".into()],
             title_keywords: vec!["youtube".into(), "vk.com".into()],
+            ..Settings::default()
         }
     }
 
@@ -663,7 +774,14 @@ mod tests {
         }
     }
 
-    fn tick(engine: &mut Engine, elapsed: u64, idle_ms: u64, exe: &str, title: &str, is_self: bool) {
+    fn tick(
+        engine: &mut Engine,
+        elapsed: u64,
+        idle_ms: u64,
+        exe: &str,
+        title: &str,
+        is_self: bool,
+    ) {
         engine.on_tick(Tick {
             elapsed_ms: elapsed,
             idle_ms,
@@ -724,7 +842,7 @@ mod tests {
     fn our_window_does_not_pause_an_active_session() {
         let mut engine = started();
         tick(&mut engine, 1_000, 0, "code.exe", "notes", false);
-        tick(&mut engine, 1_000, 0, "disciplina.exe", "Дисциплина", true);
+        tick(&mut engine, 1_000, 0, "disciplina.exe", "Disciplina", true);
         let snap = engine.snapshot();
         assert_eq!(snap.pause, None);
         assert_eq!(snap.pure_work_ms, 2_000);
@@ -757,7 +875,7 @@ mod tests {
             1_000,
             0,
             "disciplina.exe",
-            "YouTube — Дисциплина",
+            "YouTube — Disciplina",
             true,
         );
         let snap = engine.snapshot();
@@ -778,10 +896,7 @@ mod tests {
             "Rust tutorial - YouTube",
             false,
         );
-        assert_eq!(
-            engine.snapshot().pause,
-            Some(PauseReason::Blacklist)
-        );
+        assert_eq!(engine.snapshot().pause, Some(PauseReason::Blacklist));
         assert_eq!(engine.snapshot().pause_app, "chrome.exe");
         tick(&mut engine, 1_000, 0, "chrome.exe", "Wikipedia", false);
         assert_eq!(engine.snapshot().pause, None);
@@ -797,7 +912,14 @@ mod tests {
         assert_eq!(engine.snapshot().pause, Some(PauseReason::Idle));
         assert_eq!(engine.snapshot().pause_app, "code.exe");
         assert!(engine.snapshot().reminder_visible);
-        tick(&mut engine, 1_000, 0, "disciplina.exe", "Вернись к задаче", true);
+        tick(
+            &mut engine,
+            1_000,
+            0,
+            "disciplina.exe",
+            "Вернись к задаче",
+            true,
+        );
         assert_eq!(engine.snapshot().pause, Some(PauseReason::Idle));
         assert_eq!(engine.snapshot().pure_work_ms, 1_000);
         tick(&mut engine, 1_000, 0, "code.exe", "notes", false);
@@ -991,6 +1113,71 @@ mod tests {
         let settings = normalize_settings(settings).unwrap();
         assert_eq!(settings.processes, vec!["discord.exe".to_string()]);
         assert_eq!(settings.title_keywords, vec!["youtube".to_string()]);
+    }
+
+    #[test]
+    fn settings_without_audio_fields_use_defaults() {
+        let json = r#"{
+            "workMinutes": 25,
+            "shortBreakMinutes": 5,
+            "longBreakMinutes": 15,
+            "cyclesBeforeLongBreak": 4,
+            "idleThresholdSeconds": 180,
+            "processes": [],
+            "titleKeywords": []
+        }"#;
+        let settings: Settings = serde_json::from_str(json).unwrap();
+        assert!(settings.clips.is_empty());
+        assert_eq!(settings.volume, 80);
+        assert_eq!(settings.work_music_id, None);
+        assert_eq!(settings.break_music_id, None);
+        assert_eq!(settings.phase_end_sound_id, None);
+        assert_eq!(settings.reminder_sound_id, None);
+    }
+
+    #[test]
+    fn normalize_audio_drops_bad_clips_and_dangling_ids() {
+        let mut settings = Settings::default();
+        settings.volume = 140;
+        settings.clips = vec![
+            AudioClip {
+                id: "a1".into(),
+                name: "  Focus  ".into(),
+                kind: AudioKind::Music,
+                file_name: "a1.mp3".into(),
+                loop_playback: true,
+            },
+            AudioClip {
+                id: "bad".into(),
+                name: "x".into(),
+                kind: AudioKind::Sound,
+                file_name: "../no.mp3".into(),
+                loop_playback: false,
+            },
+            AudioClip {
+                id: "a1".into(),
+                name: "dup".into(),
+                kind: AudioKind::Music,
+                file_name: "b2.mp3".into(),
+                loop_playback: false,
+            },
+        ];
+        settings.work_music_id = Some("missing".into());
+        settings.break_music_id = Some("a1".into());
+        settings.phase_end_sound_id = Some("a1".into());
+        settings.reminder_sound_id = Some(String::new());
+        let settings = normalize_settings(settings).unwrap();
+        assert_eq!(settings.volume, 100);
+        assert_eq!(settings.clips.len(), 1);
+        assert_eq!(settings.clips[0].name, "Focus");
+        assert!(settings.clips[0].loop_playback);
+        let json = serde_json::to_value(&settings.clips[0]).unwrap();
+        assert_eq!(json["loop"], true);
+        assert_eq!(json["fileName"], "a1.mp3");
+        assert_eq!(settings.work_music_id, None);
+        assert_eq!(settings.break_music_id.as_deref(), Some("a1"));
+        assert_eq!(settings.phase_end_sound_id, None);
+        assert_eq!(settings.reminder_sound_id, None);
     }
 
     #[test]

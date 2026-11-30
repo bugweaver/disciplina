@@ -7,8 +7,6 @@ use crate::engine::{
     is_stored_audio_file,
 };
 
-const HISTORY_LIMIT: usize = 100;
-
 pub fn load_settings(dir: &Path) -> Settings {
     read_json(&dir.join("settings.json")).unwrap_or_default()
 }
@@ -24,8 +22,38 @@ pub fn load_history(dir: &Path) -> Vec<SessionRecord> {
 pub fn append_history(dir: &Path, record: &SessionRecord) -> Result<(), String> {
     let mut history = load_history(dir);
     history.insert(0, record.clone());
-    history.truncate(HISTORY_LIMIT);
     write_json(&dir.join("history.json"), &history)
+}
+
+pub fn delete_history(
+    dir: &Path,
+    started_at: Option<&str>,
+    since: Option<&str>,
+) -> Result<Vec<SessionRecord>, String> {
+    let mut history = load_history(dir);
+    if let Some(started_at) = started_at.filter(|value| !value.is_empty()) {
+        let before = history.len();
+        history.retain(|record| record.started_at != started_at);
+        if history.len() == before {
+            return Err("Запись не найдена".into());
+        }
+    } else if let Some(since) = since.filter(|value| !value.is_empty()) {
+        let since = parse_history_time(since)?;
+        history.retain(|record| match parse_history_time(&record.ended_at) {
+            Ok(ended) => ended < since,
+            Err(_) => true,
+        });
+    } else {
+        return Err("Не указано, что удалять".into());
+    }
+    write_json(&dir.join("history.json"), &history)?;
+    Ok(history)
+}
+
+fn parse_history_time(value: &str) -> Result<chrono::DateTime<chrono::Utc>, String> {
+    chrono::DateTime::parse_from_rfc3339(value)
+        .map(|stamp| stamp.with_timezone(&chrono::Utc))
+        .map_err(|_| "Некорректная дата".to_string())
 }
 
 pub fn audio_dir(dir: &Path) -> PathBuf {
@@ -70,6 +98,7 @@ pub fn import_audio_file(dir: &Path, source: &Path, kind: AudioKind) -> Result<A
         name: clean_audio_name(&stem),
         kind,
         file_name,
+        repeats: 1,
         loop_playback: false,
     })
 }
@@ -130,7 +159,21 @@ mod tests {
             apps: Vec::new(),
         };
         append_history(&dir, &record).unwrap();
-        assert_eq!(load_history(&dir), vec![record]);
+        assert_eq!(load_history(&dir), vec![record.clone()]);
+
+        let older = SessionRecord {
+            started_at: "2026-10-01T10:00:00Z".into(),
+            ended_at: "2026-10-01T11:00:00Z".into(),
+            ..record.clone()
+        };
+        append_history(&dir, &older).unwrap();
+        let kept = delete_history(&dir, None, Some("2026-11-01T00:00:00Z")).unwrap();
+        assert_eq!(kept, vec![older.clone()]);
+        append_history(&dir, &record).unwrap();
+        let kept = delete_history(&dir, Some(&record.started_at), None).unwrap();
+        assert_eq!(kept, vec![older]);
+        assert!(delete_history(&dir, Some("missing"), None).is_err());
+        assert!(delete_history(&dir, None, None).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -146,6 +189,7 @@ mod tests {
         assert_eq!(clip.kind, AudioKind::Music);
         assert_eq!(clip.name, "rain");
         assert!(!clip.loop_playback);
+        assert_eq!(clip.repeats, 1);
         assert!(clip.file_name.ends_with(".mp3"));
         let stored = clip_path(&dir, &clip.file_name).unwrap();
         assert_eq!(std::fs::read(&stored).unwrap(), b"not-really");

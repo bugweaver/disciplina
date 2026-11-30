@@ -119,6 +119,15 @@ fn get_history(state: State<Runtime>) -> Vec<SessionRecord> {
 }
 
 #[tauri::command]
+fn delete_history(
+    state: State<Runtime>,
+    started_at: Option<String>,
+    since: Option<String>,
+) -> Result<Vec<SessionRecord>, String> {
+    store::delete_history(&state.data_dir, started_at.as_deref(), since.as_deref())
+}
+
+#[tauri::command]
 fn start_session(app: AppHandle) -> Result<SessionSnapshot, String> {
     let runtime = app.state::<Runtime>();
     let snap = {
@@ -172,6 +181,19 @@ fn skip_phase(app: AppHandle) -> Result<SessionSnapshot, String> {
     let snap = {
         let mut engine = lock_engine(&runtime);
         engine.skip_phase()?;
+        engine.snapshot()
+    };
+    drop(runtime);
+    publish(&app, &snap);
+    Ok(snap)
+}
+
+#[tauri::command]
+fn continue_phase(app: AppHandle) -> Result<SessionSnapshot, String> {
+    let runtime = app.state::<Runtime>();
+    let snap = {
+        let mut engine = lock_engine(&runtime);
+        engine.continue_phase()?;
         engine.snapshot()
     };
     drop(runtime);
@@ -237,6 +259,7 @@ fn delete_audio(app: AppHandle, id: String) -> Result<Settings, String> {
         clear_audio_id(&mut settings.work_music_id, &id);
         clear_audio_id(&mut settings.break_music_id, &id);
         clear_audio_id(&mut settings.phase_end_sound_id, &id);
+        clear_audio_id(&mut settings.phase_start_sound_id, &id);
         clear_audio_id(&mut settings.reminder_sound_id, &id);
         (settings, clip.file_name)
     };
@@ -385,11 +408,13 @@ pub fn run() {
             get_state,
             get_settings,
             get_history,
+            delete_history,
             start_session,
             stop_session,
             pause_manual,
             resume_manual,
             skip_phase,
+            continue_phase,
             save_settings,
             import_audio,
             delete_audio,

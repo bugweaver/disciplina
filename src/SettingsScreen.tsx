@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { audioPath, deleteAudio, errorText, getSettings, importAudio, saveSettings } from "./api";
+import { clipRepeats } from "./format";
 import type { AudioClip, AudioKind, Settings } from "./types";
 
 const AUDIO_EXTENSIONS = ["mp3", "wav", "ogg", "m4a", "aac", "flac", "webm"];
@@ -81,16 +82,24 @@ export function SettingsScreen({ onReleaseClip }: { onReleaseClip: (id: string) 
     setSaved(false);
   }
 
-  function setLoop(id: string, value: boolean) {
+  function setRepeats(id: string, repeats: number) {
+    if (!Number.isFinite(repeats)) return;
+    const next = repeats === 0 ? 0 : Math.min(99, Math.max(1, Math.round(repeats)));
     setSettings((current) =>
       current
         ? {
             ...current,
-            clips: current.clips.map((clip) => (clip.id === id ? { ...clip, loop: value } : clip)),
+            clips: current.clips.map((clip) =>
+              clip.id === id ? { ...clip, repeats: next, loop: next === 0 } : clip,
+            ),
           }
         : current,
     );
-    if (previewRef.current?.dataset.clipId === id) previewRef.current.loop = value;
+    const preview = previewRef.current;
+    if (preview?.dataset.clipId === id) {
+      preview.loop = next === 0;
+      preview.dataset.repeats = String(next);
+    }
     setSaved(false);
   }
 
@@ -101,7 +110,6 @@ export function SettingsScreen({ onReleaseClip }: { onReleaseClip: (id: string) 
     if (!audio) {
       audio = new Audio();
       audio.preload = "auto";
-      audio.addEventListener("ended", () => setPreviewId(null));
       previewRef.current = audio;
     }
     if (previewId === clip.id && !audio.paused) {
@@ -109,7 +117,22 @@ export function SettingsScreen({ onReleaseClip }: { onReleaseClip: (id: string) 
       setPreviewId(null);
       return;
     }
-    audio.loop = clip.loop;
+    const repeats = clipRepeats(clip);
+    audio.loop = repeats === 0;
+    audio.dataset.repeats = String(repeats);
+    audio.dataset.played = "0";
+    audio.onended = () => {
+      const target = Number(audio.dataset.repeats ?? "1");
+      if (target === 0) return;
+      const played = Number(audio.dataset.played ?? "0") + 1;
+      audio.dataset.played = String(played);
+      if (played < target) {
+        audio.currentTime = 0;
+        void audio.play().catch((err: unknown) => setError(errorText(err)));
+        return;
+      }
+      setPreviewId(null);
+    };
     audio.volume = (settings?.volume ?? 80) / 100;
     if (audio.dataset.clipId !== clip.id) {
       audio.src = url;
@@ -168,6 +191,7 @@ export function SettingsScreen({ onReleaseClip }: { onReleaseClip: (id: string) 
           workMusicId: clear(current.workMusicId),
           breakMusicId: clear(current.breakMusicId),
           phaseEndSoundId: clear(current.phaseEndSoundId),
+          phaseStartSoundId: clear(current.phaseStartSoundId),
           reminderSoundId: clear(current.reminderSoundId),
         };
       });
@@ -215,26 +239,46 @@ export function SettingsScreen({ onReleaseClip }: { onReleaseClip: (id: string) 
         onChange={(value) => update({ workMinutes: value })}
       />
       <NumberField
-        label="Короткий перерыв, минуты"
+        label={settings.longBreaks ? "Короткий перерыв, минуты" : "Перерыв, минуты"}
         min={1}
         max={180}
         value={settings.shortBreakMinutes}
         onChange={(value) => update({ shortBreakMinutes: value })}
       />
-      <NumberField
-        label="Длинный перерыв, минуты"
-        min={1}
-        max={180}
-        value={settings.longBreakMinutes}
-        onChange={(value) => update({ longBreakMinutes: value })}
-      />
-      <NumberField
-        label="Циклов до длинного перерыва"
-        min={1}
-        max={12}
-        value={settings.cyclesBeforeLongBreak}
-        onChange={(value) => update({ cyclesBeforeLongBreak: value })}
-      />
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={settings.longBreaks}
+          onChange={(event) => update({ longBreaks: event.target.checked })}
+        />
+        Длинные перерывы
+      </label>
+      {settings.longBreaks && (
+        <>
+          <NumberField
+            label="Длинный перерыв, минуты"
+            min={1}
+            max={180}
+            value={settings.longBreakMinutes}
+            onChange={(value) => update({ longBreakMinutes: value })}
+          />
+          <NumberField
+            label="Циклов до длинного перерыва"
+            min={1}
+            max={12}
+            value={settings.cyclesBeforeLongBreak}
+            onChange={(value) => update({ cyclesBeforeLongBreak: value })}
+          />
+        </>
+      )}
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={settings.autoAdvance}
+          onChange={(event) => update({ autoAdvance: event.target.checked })}
+        />
+        Следующая фаза начинается сама
+      </label>
       <label className="check">
         <input
           type="checkbox"
@@ -301,13 +345,27 @@ export function SettingsScreen({ onReleaseClip }: { onReleaseClip: (id: string) 
                 <span>{clip.name}</span>
                 <span className="muted">{clip.kind === "music" ? "Музыка" : "Звук"}</span>
               </div>
+              <label>
+                Повторов
+                <input
+                  type="number"
+                  min={1}
+                  max={99}
+                  disabled={clipRepeats(clip) === 0}
+                  value={clipRepeats(clip) === 0 ? 1 : clipRepeats(clip)}
+                  onChange={(event) => {
+                    const value = Number(event.target.value);
+                    if (value >= 1) setRepeats(clip.id, value);
+                  }}
+                />
+              </label>
               <label className="check">
                 <input
                   type="checkbox"
-                  checked={clip.loop}
-                  onChange={(event) => setLoop(clip.id, event.target.checked)}
+                  checked={clipRepeats(clip) === 0}
+                  onChange={(event) => setRepeats(clip.id, event.target.checked ? 0 : 1)}
                 />
-                Зациклить
+                Бесконечно
               </label>
               <div className="row">
                 <button
@@ -360,6 +418,12 @@ export function SettingsScreen({ onReleaseClip }: { onReleaseClip: (id: string) 
         onChange={(phaseEndSoundId) => update({ phaseEndSoundId })}
       />
       <ClipSelect
+        label="Звук начала фазы"
+        value={settings.phaseStartSoundId}
+        clips={sounds}
+        onChange={(phaseStartSoundId) => update({ phaseStartSoundId })}
+      />
+      <ClipSelect
         label="Звук напоминания"
         value={settings.reminderSoundId}
         clips={sounds}
@@ -367,23 +431,29 @@ export function SettingsScreen({ onReleaseClip }: { onReleaseClip: (id: string) 
       />
       <label>
         Громкость
-        <input
-          type="range"
-          min={0}
-          max={100}
-          value={settings.volume}
-          onChange={(event) => {
-            const volume = clampVolume(Number(event.target.value));
-            update({ volume });
-            if (previewRef.current) previewRef.current.volume = volume / 100;
-          }}
-        />
+        <span className="volume-row">
+          <input
+            type="range"
+            min={0}
+            max={100}
+            value={settings.volume}
+            onChange={(event) => {
+              const volume = clampVolume(Number(event.target.value));
+              update({ volume });
+              if (previewRef.current) previewRef.current.volume = volume / 100;
+            }}
+          />
+          <button className="btn" type="button" onClick={() => testVolume(settings.volume)}>
+            Тест
+          </button>
+        </span>
       </label>
       <p className="hint">
-        Файлы сохраняются сразу. Цикл, назначение и громкость — кнопкой «Сохранить».
-        Одна музыка на всю сессию играет и на перерыве с того же места. Включите
-        «Зациклить» у дорожки, чтобы она не заканчивалась. Пауза таймера ставит музыку
-        на паузу.
+        Файлы сохраняются сразу. Повторы, назначение и громкость — кнопкой «Сохранить».
+        Одна музыка на всю сессию играет и на перерыве с того же места. «Бесконечно»
+        крутит дорожку без остановки. Звук начала фазы играет, когда после перерыва
+        начинается работа. Звук начала и конца можно выключить кнопкой на таймере.
+        Пауза таймера ставит музыку на паузу.
       </p>
 
       {error && <p className="error">{error}</p>}
@@ -460,4 +530,18 @@ function lines(text: string): string[] {
 function clampVolume(value: number): number {
   if (!Number.isFinite(value)) return 80;
   return Math.min(100, Math.max(0, Math.round(value)));
+}
+
+function testVolume(volume: number) {
+  const ctx = new AudioContext();
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  gain.gain.value = clampVolume(volume) / 100;
+  osc.frequency.value = 880;
+  osc.type = "sine";
+  osc.connect(gain);
+  gain.connect(ctx.destination);
+  osc.start();
+  osc.stop(ctx.currentTime + 0.35);
+  osc.onended = () => void ctx.close();
 }

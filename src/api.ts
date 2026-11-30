@@ -14,6 +14,13 @@ export function getHistory(): Promise<SessionRecord[]> {
   return invoke("get_history");
 }
 
+export function deleteHistory(
+  startedAt: string | null,
+  since: string | null,
+): Promise<SessionRecord[]> {
+  return invoke("delete_history", { startedAt, since });
+}
+
 export function startSession(): Promise<SessionSnapshot> {
   return invoke("start_session");
 }
@@ -32,6 +39,10 @@ export function resumeManual(): Promise<SessionSnapshot> {
 
 export function skipPhase(): Promise<SessionSnapshot> {
   return invoke("skip_phase");
+}
+
+export function continuePhase(): Promise<SessionSnapshot> {
+  return invoke("continue_phase");
 }
 
 export function saveSettings(settings: Settings): Promise<Settings> {

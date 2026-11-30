@@ -1,4 +1,4 @@
-import type { PauseReason, Phase } from "./types";
+import type { AudioClip, PauseReason, Phase } from "./types";
 
 export function formatClock(ms: number): string {
   const total = Math.max(0, Math.floor(ms / 1000));
@@ -39,6 +39,40 @@ export function phaseTitle(phase: Phase): string {
     case "longBreak":
       return "Длинный перерыв";
   }
+}
+
+export function clipRepeats(clip: Pick<AudioClip, "repeats" | "loop">): number {
+  if (typeof clip.repeats === "number" && Number.isFinite(clip.repeats)) {
+    if (clip.repeats <= 0) return 0;
+    return Math.min(99, Math.max(1, Math.round(clip.repeats)));
+  }
+  return clip.loop ? 0 : 1;
+}
+
+export function pluralSessions(count: number): string {
+  const value = Math.abs(Math.trunc(count));
+  const mod10 = value % 10;
+  const mod100 = value % 100;
+  const word =
+    mod10 === 1 && mod100 !== 11
+      ? "сессия"
+      : mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)
+        ? "сессии"
+        : "сессий";
+  return `${value} ${word}`;
+}
+
+export function periodStart(kind: "week" | "month" | "year", now = new Date()): string {
+  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  if (kind === "year") start.setMonth(0, 1);
+  else if (kind === "month") start.setDate(1);
+  else {
+    const day = start.getDay();
+    const mondayOffset = day === 0 ? 6 : day - 1;
+    start.setDate(start.getDate() - mondayOffset);
+  }
+  start.setHours(0, 0, 0, 0);
+  return start.toISOString();
 }
 
 export function reasonLabel(reason: PauseReason): string {

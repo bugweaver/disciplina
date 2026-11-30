@@ -9,6 +9,8 @@ export interface AudioClip {
   name: string;
   kind: AudioKind;
   fileName: string;
+  /** 0 plays until stopped. 1 plays once. */
+  repeats: number;
   loop: boolean;
 }
 
@@ -25,9 +27,12 @@ export interface Settings {
   workMusicId: string | null;
   breakMusicId: string | null;
   phaseEndSoundId: string | null;
+  phaseStartSoundId: string | null;
   reminderSoundId: string | null;
   volume: number;
   continuousMusic: boolean;
+  longBreaks: boolean;
+  autoAdvance: boolean;
 }
 
 export interface Distraction {
@@ -58,6 +63,7 @@ export interface SessionSnapshot {
   pausedMs: number;
   breakMs: number;
   reminderVisible: boolean;
+  awaitingNext: boolean;
 }
 
 export interface SessionRecord {

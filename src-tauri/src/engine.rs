@@ -43,15 +43,54 @@ pub enum AudioKind {
     Sound,
 }
 
+/// `repeats` is how many times a clip plays. `0` means it plays until stopped.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", from = "AudioClipDe")]
 pub struct AudioClip {
     pub id: String,
     pub name: String,
     pub kind: AudioKind,
     pub file_name: String,
+    pub repeats: u32,
     #[serde(rename = "loop")]
     pub loop_playback: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AudioClipDe {
+    id: String,
+    name: String,
+    kind: AudioKind,
+    file_name: String,
+    #[serde(default)]
+    repeats: Option<u32>,
+    #[serde(default, rename = "loop")]
+    loop_playback: bool,
+}
+
+impl From<AudioClipDe> for AudioClip {
+    fn from(raw: AudioClipDe) -> Self {
+        let repeats = match raw.repeats {
+            Some(0) => 0,
+            Some(count) => count.clamp(1, 99),
+            None if raw.loop_playback => 0,
+            None => 1,
+        };
+        Self {
+            id: raw.id,
+            name: raw.name,
+            kind: raw.kind,
+            file_name: raw.file_name,
+            repeats,
+            loop_playback: repeats == 0,
+        }
+    }
+}
+
+fn sync_repeats(repeats: u32) -> (u32, bool) {
+    let repeats = repeats.min(99);
+    (repeats, repeats == 0)
 }
 
 fn default_volume() -> u8 {
@@ -83,11 +122,17 @@ pub struct Settings {
     #[serde(default)]
     pub phase_end_sound_id: Option<String>,
     #[serde(default)]
+    pub phase_start_sound_id: Option<String>,
+    #[serde(default)]
     pub reminder_sound_id: Option<String>,
     #[serde(default = "default_volume")]
     pub volume: u8,
     #[serde(default)]
     pub continuous_music: bool,
+    #[serde(default = "default_true")]
+    pub long_breaks: bool,
+    #[serde(default = "default_true")]
+    pub auto_advance: bool,
 }
 
 impl Default for Settings {
@@ -122,9 +167,12 @@ impl Default for Settings {
             work_music_id: None,
             break_music_id: None,
             phase_end_sound_id: None,
+            phase_start_sound_id: None,
             reminder_sound_id: None,
             volume: default_volume(),
             continuous_music: false,
+            long_breaks: true,
+            auto_advance: true,
         }
     }
 }
@@ -229,6 +277,7 @@ pub struct SessionSnapshot {
     pub paused_ms: u64,
     pub break_ms: u64,
     pub reminder_visible: bool,
+    pub awaiting_next: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -277,6 +326,7 @@ pub struct Engine {
     pure_work_ms: u64,
     paused_ms: u64,
     break_ms: u64,
+    awaiting_next: bool,
 }
 
 impl Engine {
@@ -298,6 +348,7 @@ impl Engine {
             pure_work_ms: 0,
             paused_ms: 0,
             break_ms: 0,
+            awaiting_next: false,
         }
     }
 
@@ -314,6 +365,7 @@ impl Engine {
         self.remaining_ms = self.durations.work_ms;
         self.pause = None;
         self.manual = false;
+        self.awaiting_next = false;
         Ok(())
     }
 
@@ -327,6 +379,7 @@ impl Engine {
         self.phase = Phase::Ready;
         self.pause = None;
         self.manual = false;
+        self.awaiting_next = false;
         self.remaining_ms = self.durations.work_ms;
         Ok(summary)
     }
@@ -334,6 +387,9 @@ impl Engine {
     pub fn pause_manual(&mut self) -> Result<(), String> {
         if self.phase == Phase::Ready {
             return Err("Сессия не запущена".into());
+        }
+        if self.awaiting_next {
+            return Ok(());
         }
         if !self.manual {
             self.close_distraction();
@@ -364,12 +420,30 @@ impl Engine {
         self.close_distraction();
         self.manual = false;
         self.pause = None;
+        if self.awaiting_next {
+            return self.continue_phase();
+        }
         match self.phase {
-            Phase::Working => self.complete_work(),
-            Phase::ShortBreak | Phase::LongBreak => {
-                self.phase = Phase::Working;
-                self.remaining_ms = self.durations.work_ms;
-            }
+            Phase::Working => self.finish_work(true),
+            Phase::ShortBreak | Phase::LongBreak => self.begin_work(),
+            Phase::Ready => unreachable!(),
+        }
+        Ok(())
+    }
+
+    pub fn continue_phase(&mut self) -> Result<(), String> {
+        if self.phase == Phase::Ready {
+            return Err("Сессия не запущена".into());
+        }
+        if !self.awaiting_next {
+            return Err("Фаза ещё идёт".into());
+        }
+        self.close_distraction();
+        self.manual = false;
+        self.pause = None;
+        match self.phase {
+            Phase::Working => self.begin_break(),
+            Phase::ShortBreak | Phase::LongBreak => self.begin_work(),
             Phase::Ready => unreachable!(),
         }
         Ok(())
@@ -440,7 +514,9 @@ impl Engine {
             paused_ms: self.paused_ms,
             break_ms: self.break_ms,
             reminder_visible: self.phase == Phase::Working
+                && !self.awaiting_next
                 && matches!(self.pause, Some(PauseReason::Idle | PauseReason::Blacklist)),
+            awaiting_next: self.awaiting_next,
         }
     }
 
@@ -452,6 +528,11 @@ impl Engine {
     }
 
     fn tick_work(&mut self, dt: u64, tick: &Tick) {
+        if self.awaiting_next {
+            self.pause = None;
+            self.close_distraction();
+            return;
+        }
         if self.external_is_blacklisted() {
             let (app, title) = self.external_names();
             self.enter_distraction(PauseReason::Blacklist, app, title, dt);
@@ -484,13 +565,19 @@ impl Engine {
     fn tick_break(&mut self, dt: u64) {
         self.close_distraction();
         self.pause = None;
+        if self.awaiting_next {
+            return;
+        }
         let step = dt.min(self.remaining_ms);
         self.remaining_ms -= step;
         self.break_ms += step;
         if self.remaining_ms == 0 {
-            self.phase = Phase::Working;
-            self.remaining_ms = self.durations.work_ms;
-            self.manual = false;
+            if self.settings.auto_advance {
+                self.begin_work();
+            } else {
+                self.awaiting_next = true;
+                self.remaining_ms = 0;
+            }
         }
     }
 
@@ -499,22 +586,42 @@ impl Engine {
         self.remaining_ms -= step;
         self.pure_work_ms += step;
         if self.remaining_ms == 0 {
-            self.complete_work();
+            self.finish_work(self.settings.auto_advance);
         }
     }
 
-    fn complete_work(&mut self) {
+    fn finish_work(&mut self, advance: bool) {
         self.completed_work_cycles += 1;
         self.pause = None;
         self.manual = false;
+        if advance {
+            self.begin_break();
+        } else {
+            self.awaiting_next = true;
+            self.remaining_ms = 0;
+        }
+    }
+
+    fn begin_break(&mut self) {
+        self.awaiting_next = false;
+        self.pause = None;
+        self.manual = false;
         let cycles = self.durations.cycles.max(1);
-        if self.completed_work_cycles.is_multiple_of(cycles) {
+        if self.settings.long_breaks && self.completed_work_cycles.is_multiple_of(cycles) {
             self.phase = Phase::LongBreak;
             self.remaining_ms = self.durations.long_ms;
         } else {
             self.phase = Phase::ShortBreak;
             self.remaining_ms = self.durations.short_ms;
         }
+    }
+
+    fn begin_work(&mut self) {
+        self.awaiting_next = false;
+        self.phase = Phase::Working;
+        self.remaining_ms = self.durations.work_ms;
+        self.pause = None;
+        self.manual = false;
     }
 
     fn enter_distraction(&mut self, reason: PauseReason, app: String, title: String, dt: u64) {
@@ -581,16 +688,11 @@ impl Engine {
     }
 
     fn cycle_index(&self) -> u32 {
-        let cycles = self.durations.cycles.max(1);
-        match self.phase {
-            Phase::Working | Phase::Ready => self.completed_work_cycles % cycles + 1,
-            Phase::ShortBreak | Phase::LongBreak => {
-                if self.completed_work_cycles == 0 {
-                    1
-                } else {
-                    (self.completed_work_cycles - 1) % cycles + 1
-                }
-            }
+        let current = matches!(self.phase, Phase::Ready | Phase::Working) && !self.awaiting_next;
+        if current {
+            self.completed_work_cycles.saturating_add(1)
+        } else {
+            self.completed_work_cycles.max(1)
         }
     }
 
@@ -656,6 +758,11 @@ pub fn normalize_settings(mut settings: Settings) -> Result<Settings, String> {
         &settings.clips,
         AudioKind::Sound,
     );
+    settings.phase_start_sound_id = assigned_id(
+        settings.phase_start_sound_id,
+        &settings.clips,
+        AudioKind::Sound,
+    );
     settings.reminder_sound_id = assigned_id(
         settings.reminder_sound_id,
         &settings.clips,
@@ -677,6 +784,9 @@ fn normalize_clips(clips: Vec<AudioClip>) -> Vec<AudioClip> {
         }
         clip.id = id;
         clip.name = clean_audio_name(&clip.name);
+        let (repeats, loop_playback) = sync_repeats(clip.repeats);
+        clip.repeats = repeats;
+        clip.loop_playback = loop_playback;
         kept.push(clip);
     }
     kept
@@ -987,7 +1097,7 @@ mod tests {
         assert_eq!(engine.snapshot().cycle_index, 4);
         finish_current(&mut engine);
         assert_eq!(engine.snapshot().phase, Phase::Working);
-        assert_eq!(engine.snapshot().cycle_index, 1);
+        assert_eq!(engine.snapshot().cycle_index, 5);
         assert_eq!(engine.snapshot().completed_pomodoros, 4);
     }
 
@@ -1166,9 +1276,12 @@ mod tests {
         assert_eq!(settings.work_music_id, None);
         assert_eq!(settings.break_music_id, None);
         assert_eq!(settings.phase_end_sound_id, None);
+        assert_eq!(settings.phase_start_sound_id, None);
         assert_eq!(settings.reminder_sound_id, None);
         assert!(settings.pause_on_idle);
         assert!(!settings.continuous_music);
+        assert!(settings.long_breaks);
+        assert!(settings.auto_advance);
     }
 
     #[test]
@@ -1181,6 +1294,7 @@ mod tests {
                 name: "  Focus  ".into(),
                 kind: AudioKind::Music,
                 file_name: "a1.mp3".into(),
+                repeats: 0,
                 loop_playback: true,
             },
             AudioClip {
@@ -1188,6 +1302,7 @@ mod tests {
                 name: "x".into(),
                 kind: AudioKind::Sound,
                 file_name: "../no.mp3".into(),
+                repeats: 1,
                 loop_playback: false,
             },
             AudioClip {
@@ -1195,6 +1310,7 @@ mod tests {
                 name: "dup".into(),
                 kind: AudioKind::Music,
                 file_name: "b2.mp3".into(),
+                repeats: 1,
                 loop_playback: false,
             },
         ];
@@ -1207,8 +1323,10 @@ mod tests {
         assert_eq!(settings.clips.len(), 1);
         assert_eq!(settings.clips[0].name, "Focus");
         assert!(settings.clips[0].loop_playback);
+        assert_eq!(settings.clips[0].repeats, 0);
         let json = serde_json::to_value(&settings.clips[0]).unwrap();
         assert_eq!(json["loop"], true);
+        assert_eq!(json["repeats"], 0);
         assert_eq!(json["fileName"], "a1.mp3");
         assert_eq!(settings.work_music_id, None);
         assert_eq!(settings.break_music_id.as_deref(), Some("a1"));
@@ -1220,5 +1338,95 @@ mod tests {
     fn start_twice_is_rejected() {
         let mut engine = started();
         assert!(engine.start().is_err());
+    }
+
+    #[test]
+    fn disabled_long_breaks_always_use_the_short_break() {
+        let mut engine = started();
+        let mut settings = engine.settings();
+        settings.long_breaks = false;
+        engine.apply_settings(settings);
+        for expected in 1..=5 {
+            finish_current(&mut engine);
+            assert_eq!(engine.snapshot().phase, Phase::ShortBreak);
+            assert_eq!(engine.snapshot().completed_pomodoros, expected);
+            assert_eq!(engine.snapshot().cycle_index, expected);
+            finish_current(&mut engine);
+            assert_eq!(engine.snapshot().phase, Phase::Working);
+            assert_eq!(engine.snapshot().cycle_index, expected + 1);
+        }
+    }
+
+    #[test]
+    fn manual_advance_holds_at_zero_until_continue() {
+        let mut engine = started();
+        let mut settings = engine.settings();
+        settings.auto_advance = false;
+        engine.apply_settings(settings);
+        finish_current(&mut engine);
+        let snap = engine.snapshot();
+        assert_eq!(snap.phase, Phase::Working);
+        assert!(snap.awaiting_next);
+        assert_eq!(snap.remaining_ms, 0);
+        assert_eq!(snap.completed_pomodoros, 1);
+        assert_eq!(snap.cycle_index, 1);
+        assert_eq!(snap.pure_work_ms, 1_000);
+        tick(&mut engine, 5_000, 500_000, "discord.exe", "chat", false);
+        let held = engine.snapshot();
+        assert_eq!(held.phase, Phase::Working);
+        assert!(held.awaiting_next);
+        assert_eq!(held.pure_work_ms, 1_000);
+        assert_eq!(held.paused_ms, 0);
+        assert!(held.pause.is_none());
+        engine.continue_phase().unwrap();
+        assert_eq!(engine.snapshot().phase, Phase::ShortBreak);
+        assert!(!engine.snapshot().awaiting_next);
+        assert_eq!(engine.snapshot().remaining_ms, 60_000);
+        finish_current(&mut engine);
+        assert_eq!(engine.snapshot().phase, Phase::ShortBreak);
+        assert!(engine.snapshot().awaiting_next);
+        assert_eq!(engine.snapshot().break_ms, 1_000);
+        tick(&mut engine, 5_000, 0, "code.exe", "notes", false);
+        assert_eq!(engine.snapshot().break_ms, 1_000);
+        engine.continue_phase().unwrap();
+        assert_eq!(engine.snapshot().phase, Phase::Working);
+        assert_eq!(engine.snapshot().cycle_index, 2);
+        assert!(engine.continue_phase().is_err());
+    }
+
+    #[test]
+    fn skip_still_advances_when_auto_advance_is_off() {
+        let mut engine = started();
+        let mut settings = engine.settings();
+        settings.auto_advance = false;
+        engine.apply_settings(settings);
+        engine.skip_phase().unwrap();
+        assert_eq!(engine.snapshot().phase, Phase::ShortBreak);
+        assert!(!engine.snapshot().awaiting_next);
+        engine.skip_phase().unwrap();
+        assert_eq!(engine.snapshot().phase, Phase::Working);
+        assert_eq!(engine.snapshot().cycle_index, 2);
+    }
+
+    #[test]
+    fn legacy_loop_flag_becomes_repeats() {
+        let forever: AudioClip = serde_json::from_str(
+            r#"{"id":"aa","name":"bell","kind":"sound","fileName":"aa.mp3","loop":true}"#,
+        )
+        .unwrap();
+        assert_eq!(forever.repeats, 0);
+        assert!(forever.loop_playback);
+        let once: AudioClip = serde_json::from_str(
+            r#"{"id":"aa","name":"bell","kind":"sound","fileName":"aa.mp3","loop":false}"#,
+        )
+        .unwrap();
+        assert_eq!(once.repeats, 1);
+        assert!(!once.loop_playback);
+        let counted: AudioClip = serde_json::from_str(
+            r#"{"id":"aa","name":"bell","kind":"sound","fileName":"aa.mp3","repeats":3,"loop":true}"#,
+        )
+        .unwrap();
+        assert_eq!(counted.repeats, 3);
+        assert!(!counted.loop_playback);
     }
 }

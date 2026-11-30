@@ -4,25 +4,32 @@ import { formatClock, formatDuration, phaseTitle } from "./format";
 export function TimerScreen({
   snap,
   busy,
+  cuesPlaying,
   onStart,
   onPause,
   onResume,
   onStop,
   onSkip,
+  onContinue,
+  onSilence,
 }: {
   snap: SessionSnapshot;
   busy: boolean;
+  cuesPlaying: boolean;
   onStart: () => void;
   onPause: () => void;
   onResume: () => void;
   onStop: () => void;
   onSkip: () => void;
+  onContinue: () => void;
+  onSilence: () => void;
 }) {
   const progress =
     snap.phaseTotalMs > 0
       ? Math.min(1, Math.max(0, 1 - snap.remainingMs / snap.phaseTotalMs))
       : 0;
   const autoPaused = snap.pause === "idle" || snap.pause === "blacklist";
+  const awaiting = snap.awaitingNext;
 
   return (
     <>
@@ -37,7 +44,7 @@ export function TimerScreen({
       <p className="status">{statusText(snap)}</p>
       <p className="stats">
         <span>
-          Помидор <strong>{snap.cycleIndex}</strong> из {snap.cyclesInSet}
+          Сессия <strong>{snap.cycleIndex}</strong>
         </span>
         <span>
           Чистое <strong>{formatDuration(snap.pureWorkMs)}</strong>
@@ -49,37 +56,44 @@ export function TimerScreen({
             Старт
           </button>
         )}
-        {snap.running && snap.pause === "manual" && (
+        {snap.running && awaiting && (
+          <button className="btn primary" type="button" disabled={busy} onClick={onContinue}>
+            Дальше
+          </button>
+        )}
+        {snap.running && !awaiting && snap.pause === "manual" && (
           <button className="btn primary" type="button" disabled={busy} onClick={onResume}>
             Продолжить
           </button>
         )}
-        {snap.running && !autoPaused && snap.pause !== "manual" && (
+        {snap.running && !awaiting && !autoPaused && snap.pause !== "manual" && (
           <button className="btn" type="button" disabled={busy} onClick={onPause}>
             Пауза
           </button>
         )}
         {snap.running && (
-          <>
-            <button className="btn" type="button" disabled={busy} onClick={onStop}>
-              Стоп
-            </button>
-            <button className="btn" type="button" disabled={busy} onClick={onSkip}>
-              Пропустить
-            </button>
-          </>
+          <button className="btn" type="button" disabled={busy} onClick={onStop}>
+            Стоп
+          </button>
+        )}
+        {snap.running && !awaiting && (
+          <button className="btn" type="button" disabled={busy} onClick={onSkip}>
+            Пропустить
+          </button>
+        )}
+        {cuesPlaying && (
+          <button className="btn" type="button" onClick={onSilence}>
+            Выключить звук
+          </button>
         )}
       </div>
-      <p className="hint">
-        Игра, соцсеть или простой дольше порога ставят работу на паузу. Перерыв не
-        проверяется.
-      </p>
     </>
   );
 }
 
 function statusText(snap: SessionSnapshot): string {
-  if (!snap.running) return "Нажмите «Старт», чтобы начать помидор";
+  if (!snap.running) return "Нажмите «Старт», чтобы начать сессию";
+  if (snap.awaitingNext) return "Нажмите «Дальше», чтобы начать следующую фазу";
   if (snap.pause === "manual") return "Пауза";
   if (snap.pause === "blacklist") {
     return `Пауза: ${snap.pauseApp || "приложение из чёрного списка"}`;

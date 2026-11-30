@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
+  continuePhase,
+  deleteHistory,
   errorText,
   getHistory,
   getState,
@@ -68,7 +70,7 @@ function MainApp() {
   const [history, setHistory] = useState<SessionRecord[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const { primeWork, primeResume, releaseClip } = useSessionAudio(snap);
+  const { primeWork, primeResume, releaseClip, cuesPlaying, stopCues } = useSessionAudio(snap);
 
   useEffect(() => {
     let unlistenState: (() => void) | undefined;
@@ -126,6 +128,7 @@ function MainApp() {
         <TimerScreen
           snap={snap}
           busy={busy}
+          cuesPlaying={cuesPlaying}
           onStart={() =>
             void run(async () => {
               primeWork();
@@ -148,6 +151,8 @@ function MainApp() {
             })
           }
           onSkip={() => void run(async () => { await skipPhase(); })}
+          onContinue={() => void run(async () => { await continuePhase(); })}
+          onSilence={stopCues}
         />
       )}
       {view === "timer" && !snap && <p className="loading">Загрузка…</p>}
@@ -160,6 +165,24 @@ function MainApp() {
             setRecord(item);
             setView("summary");
           }}
+          onDeleteRecord={(startedAt) =>
+            void run(async () => {
+              const next = await deleteHistory(startedAt, null);
+              setHistory(next);
+              setRecord((current) => (current?.startedAt === startedAt ? null : current));
+            })
+          }
+          onDeletePeriod={(since) =>
+            void run(async () => {
+              const next = await deleteHistory(null, since);
+              setHistory(next);
+              setRecord((current) => {
+                if (!current) return current;
+                const ended = Date.parse(current.endedAt);
+                return Number.isFinite(ended) && ended >= Date.parse(since) ? null : current;
+              });
+            })
+          }
         />
       )}
       {error && <p className="error">{error}</p>}

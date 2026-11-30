@@ -381,7 +381,12 @@ pub fn run() {
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
-            let settings = store::load_settings(&dir);
+            let mut settings = store::load_settings(&dir);
+            if store::install_default_audio(&dir, &mut settings) {
+                if let Err(err) = store::save_settings(&dir, &settings) {
+                    eprintln!("не удалось сохранить звуки по умолчанию: {err}");
+                }
+            }
             app.manage(Runtime {
                 engine: Mutex::new(Engine::new(settings)),
                 data_dir: dir,

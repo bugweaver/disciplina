@@ -67,6 +67,65 @@ pub fn clip_path(dir: &Path, file_name: &str) -> Result<PathBuf, String> {
     Ok(audio_dir(dir).join(file_name))
 }
 
+const DEFAULT_MUSIC_PATH: &str = r"C:\Users\illustratio\Music\3 Hours of Gentle Night Rain, Rain Sounds for Sleeping - Dark Screen to Beat insomnia, Relax, Study [q76bMs-NwRk].mp3";
+const DEFAULT_SOUND_PATH: &str = r"C:\Users\illustratio\Downloads\sfxmint-ui-app-open-32.wav";
+
+/// Copies the built-in rain track and phase sound when that kind of clip is missing.
+/// A library the user already filled is left alone.
+pub fn install_default_audio(dir: &Path, settings: &mut Settings) -> bool {
+    install_default_audio_from(
+        dir,
+        settings,
+        Path::new(DEFAULT_MUSIC_PATH),
+        Path::new(DEFAULT_SOUND_PATH),
+    )
+}
+
+pub fn install_default_audio_from(
+    dir: &Path,
+    settings: &mut Settings,
+    music: &Path,
+    sound: &Path,
+) -> bool {
+    let mut changed = false;
+    let has_music = settings
+        .clips
+        .iter()
+        .any(|clip| clip.kind == AudioKind::Music);
+    if !has_music {
+        if let Ok(mut clip) = import_audio_file(dir, music, AudioKind::Music) {
+            clip.repeats = 0;
+            clip.loop_playback = true;
+            if settings.work_music_id.is_none() {
+                settings.work_music_id = Some(clip.id.clone());
+            }
+            if settings.break_music_id.is_none() {
+                settings.break_music_id = Some(clip.id.clone());
+            }
+            settings.continuous_music = true;
+            settings.clips.push(clip);
+            changed = true;
+        }
+    }
+    let has_sound = settings
+        .clips
+        .iter()
+        .any(|clip| clip.kind == AudioKind::Sound);
+    if !has_sound {
+        if let Ok(clip) = import_audio_file(dir, sound, AudioKind::Sound) {
+            if settings.phase_end_sound_id.is_none() {
+                settings.phase_end_sound_id = Some(clip.id.clone());
+            }
+            if settings.phase_start_sound_id.is_none() {
+                settings.phase_start_sound_id = Some(clip.id.clone());
+            }
+            settings.clips.push(clip);
+            changed = true;
+        }
+    }
+    changed
+}
+
 pub fn import_audio_file(dir: &Path, source: &Path, kind: AudioKind) -> Result<AudioClip, String> {
     let meta = std::fs::metadata(source).map_err(|_| "Файл не найден".to_string())?;
     if !meta.is_file() {
@@ -201,6 +260,66 @@ mod tests {
         std::fs::write(&notes, b"x").unwrap();
         assert!(import_audio_file(&dir, &notes, AudioKind::Sound).is_err());
         assert!(clip_path(&dir, "../settings.json").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn empty_library_receives_default_music_and_sound_once() {
+        let dir = std::env::temp_dir().join(format!("disciplina-defaults-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let src = dir.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        let music = src.join("rain.mp3");
+        let sound = src.join("sfxmint-ui-app-open-32.wav");
+        std::fs::write(&music, b"music").unwrap();
+        std::fs::write(&sound, b"sound").unwrap();
+
+        let mut settings = Settings::default();
+        assert!(install_default_audio_from(
+            &dir,
+            &mut settings,
+            &music,
+            &sound
+        ));
+        assert!(settings.continuous_music);
+        assert_eq!(settings.clips.len(), 2);
+        let music_clip = settings
+            .clips
+            .iter()
+            .find(|clip| clip.kind == AudioKind::Music)
+            .unwrap();
+        assert!(music_clip.loop_playback);
+        assert_eq!(music_clip.repeats, 0);
+        assert_eq!(
+            settings.work_music_id.as_deref(),
+            Some(music_clip.id.as_str())
+        );
+        assert_eq!(
+            settings.break_music_id.as_deref(),
+            Some(music_clip.id.as_str())
+        );
+        let sound_clip = settings
+            .clips
+            .iter()
+            .find(|clip| clip.kind == AudioKind::Sound)
+            .unwrap();
+        assert_eq!(sound_clip.repeats, 1);
+        assert_eq!(
+            settings.phase_end_sound_id.as_deref(),
+            Some(sound_clip.id.as_str())
+        );
+        assert_eq!(
+            settings.phase_start_sound_id.as_deref(),
+            Some(sound_clip.id.as_str())
+        );
+
+        assert!(!install_default_audio_from(
+            &dir,
+            &mut settings,
+            &music,
+            &sound
+        ));
+        assert_eq!(settings.clips.len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

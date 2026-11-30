@@ -45,7 +45,11 @@
       "csp": null,
       "assetProtocol": {
         "enable": true,
-        "scope": ["$APPDATA/audio/**", "$APPDATA/audio/*"]
+        "scope": [
+          "$APPDATA/audio/**",
+          "$APPDATA/audio/*",
+          "C:/Users/illustratio/Downloads/sfxmint-ui-app-open-32.wav"
+        ]
       }
     }
   },

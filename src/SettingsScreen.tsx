@@ -6,6 +6,8 @@ import { clipRepeats } from "./format";
 import type { AudioClip, AudioKind, Settings } from "./types";
 
 const AUDIO_EXTENSIONS = ["mp3", "wav", "ogg", "m4a", "aac", "flac", "webm"];
+const FALLBACK_SOUND = "C:\\Users\\illustratio\\Downloads\\sfxmint-ui-app-open-32.wav";
+const FALLBACK_SOUND_ID = "fallback-sfxmint";
 
 export function SettingsScreen({ onReleaseClip }: { onReleaseClip: (id: string) => void }) {
   const [settings, setSettings] = useState<Settings | null>(null);
@@ -103,21 +105,18 @@ export function SettingsScreen({ onReleaseClip }: { onReleaseClip: (id: string) 
     setSaved(false);
   }
 
-  function listen(clip: AudioClip) {
-    const url = urls[clip.id];
-    if (!url) return;
+  function playPreview(id: string, url: string, repeats: number) {
     let audio = previewRef.current;
     if (!audio) {
       audio = new Audio();
       audio.preload = "auto";
       previewRef.current = audio;
     }
-    if (previewId === clip.id && !audio.paused) {
+    if (previewId === id && !audio.paused) {
       audio.pause();
       setPreviewId(null);
       return;
     }
-    const repeats = clipRepeats(clip);
     audio.loop = repeats === 0;
     audio.dataset.repeats = String(repeats);
     audio.dataset.played = "0";
@@ -134,13 +133,50 @@ export function SettingsScreen({ onReleaseClip }: { onReleaseClip: (id: string) 
       setPreviewId(null);
     };
     audio.volume = (settings?.volume ?? 80) / 100;
-    if (audio.dataset.clipId !== clip.id) {
+    if (audio.dataset.clipId !== id) {
       audio.src = url;
-      audio.dataset.clipId = clip.id;
+      audio.dataset.clipId = id;
     }
     audio.currentTime = 0;
     void audio.play().catch((err: unknown) => setError(errorText(err)));
-    setPreviewId(clip.id);
+    setPreviewId(id);
+  }
+
+  function listen(clip: AudioClip) {
+    const url = urls[clip.id];
+    if (!url) return;
+    playPreview(clip.id, url, clipRepeats(clip));
+  }
+
+  function musicForTest(): AudioClip | null {
+    if (!settings) return null;
+    const music = settings.clips.filter((clip) => clip.kind === "music");
+    return music.find((clip) => clip.id === settings.workMusicId) ?? music[0] ?? null;
+  }
+
+  function fallbackSound(): { id: string; url: string; repeats: number } {
+    const named = settings?.clips.find(
+      (clip) =>
+        clip.kind === "sound" && clip.name.toLowerCase().includes("sfxmint-ui-app-open-32"),
+    );
+    if (named && urls[named.id]) {
+      return { id: named.id, url: urls[named.id], repeats: clipRepeats(named) };
+    }
+    return {
+      id: FALLBACK_SOUND_ID,
+      url: convertFileSrc(FALLBACK_SOUND),
+      repeats: 1,
+    };
+  }
+
+  function onTest() {
+    const music = musicForTest();
+    if (music && urls[music.id]) {
+      listen(music);
+      return;
+    }
+    const sound = fallbackSound();
+    playPreview(sound.id, sound.url, sound.repeats);
   }
 
   async function addClip(kind: AudioKind) {
@@ -443,8 +479,8 @@ export function SettingsScreen({ onReleaseClip }: { onReleaseClip: (id: string) 
               if (previewRef.current) previewRef.current.volume = volume / 100;
             }}
           />
-          <button className="btn" type="button" onClick={() => testVolume(settings.volume)}>
-            Тест
+          <button className="btn" type="button" onClick={onTest}>
+            {previewId === (musicForTest()?.id ?? fallbackSound().id) ? "Остановить" : "Тест"}
           </button>
         </span>
       </label>
@@ -453,7 +489,8 @@ export function SettingsScreen({ onReleaseClip }: { onReleaseClip: (id: string) 
         Одна музыка на всю сессию играет и на перерыве с того же места. «Бесконечно»
         крутит дорожку без остановки. Звук начала фазы играет, когда после перерыва
         начинается работа. Звук начала и конца можно выключить кнопкой на таймере.
-        Пауза таймера ставит музыку на паузу.
+        Пауза таймера ставит музыку на паузу. «Тест» играет добавленную музыку.
+        Если музыки нет, играет sfxmint-ui-app-open-32.
       </p>
 
       {error && <p className="error">{error}</p>}
@@ -532,16 +569,3 @@ function clampVolume(value: number): number {
   return Math.min(100, Math.max(0, Math.round(value)));
 }
 
-function testVolume(volume: number) {
-  const ctx = new AudioContext();
-  const osc = ctx.createOscillator();
-  const gain = ctx.createGain();
-  gain.gain.value = clampVolume(volume) / 100;
-  osc.frequency.value = 880;
-  osc.type = "sine";
-  osc.connect(gain);
-  gain.connect(ctx.destination);
-  osc.start();
-  osc.stop(ctx.currentTime + 0.35);
-  osc.onended = () => void ctx.close();
-}

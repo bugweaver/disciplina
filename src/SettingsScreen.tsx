@@ -6,8 +6,6 @@ import { clipRepeats } from "./format";
 import type { AudioClip, AudioKind, Settings } from "./types";
 
 const AUDIO_EXTENSIONS = ["mp3", "wav", "ogg", "m4a", "aac", "flac", "webm"];
-const FALLBACK_SOUND = "C:\\Users\\illustratio\\Downloads\\sfxmint-ui-app-open-32.wav";
-const FALLBACK_SOUND_ID = "fallback-sfxmint";
 
 export function SettingsScreen({ onReleaseClip }: { onReleaseClip: (id: string) => void }) {
   const [settings, setSettings] = useState<Settings | null>(null);
@@ -154,19 +152,12 @@ export function SettingsScreen({ onReleaseClip }: { onReleaseClip: (id: string) 
     return music.find((clip) => clip.id === settings.workMusicId) ?? music[0] ?? null;
   }
 
-  function fallbackSound(): { id: string; url: string; repeats: number } {
-    const named = settings?.clips.find(
-      (clip) =>
-        clip.kind === "sound" && clip.name.toLowerCase().includes("sfxmint-ui-app-open-32"),
-    );
-    if (named && urls[named.id]) {
-      return { id: named.id, url: urls[named.id], repeats: clipRepeats(named) };
-    }
-    return {
-      id: FALLBACK_SOUND_ID,
-      url: convertFileSrc(FALLBACK_SOUND),
-      repeats: 1,
-    };
+  function fallbackSound(): { id: string; url: string; repeats: number } | null {
+    const sounds = settings?.clips.filter((clip) => clip.kind === "sound") ?? [];
+    const named = sounds.find((clip) => clip.name.toLowerCase().includes("sfxmint"));
+    const clip = named ?? sounds[0];
+    if (!clip || !urls[clip.id]) return null;
+    return { id: clip.id, url: urls[clip.id], repeats: clipRepeats(clip) };
   }
 
   function onTest() {
@@ -176,6 +167,10 @@ export function SettingsScreen({ onReleaseClip }: { onReleaseClip: (id: string) 
       return;
     }
     const sound = fallbackSound();
+    if (!sound) {
+      setError("Нет звука для проверки");
+      return;
+    }
     playPreview(sound.id, sound.url, sound.repeats);
   }
 
@@ -480,7 +475,9 @@ export function SettingsScreen({ onReleaseClip }: { onReleaseClip: (id: string) 
             }}
           />
           <button className="btn" type="button" onClick={onTest}>
-            {previewId === (musicForTest()?.id ?? fallbackSound().id) ? "Остановить" : "Тест"}
+            {previewId != null && previewId === (musicForTest()?.id ?? fallbackSound()?.id)
+              ? "Остановить"
+              : "Тест"}
           </button>
         </span>
       </label>

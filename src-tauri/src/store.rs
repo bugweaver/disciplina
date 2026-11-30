@@ -67,25 +67,13 @@ pub fn clip_path(dir: &Path, file_name: &str) -> Result<PathBuf, String> {
     Ok(audio_dir(dir).join(file_name))
 }
 
-const DEFAULT_MUSIC_PATH: &str = r"C:\Users\illustratio\Music\3 Hours of Gentle Night Rain, Rain Sounds for Sleeping - Dark Screen to Beat insomnia, Relax, Study [q76bMs-NwRk].mp3";
-const DEFAULT_SOUND_PATH: &str = r"C:\Users\illustratio\Downloads\sfxmint-ui-app-open-32.wav";
-
-/// Copies the built-in rain track and phase sound when that kind of clip is missing.
+/// Copies the bundled rain track and phase sound when that kind of clip is missing.
 /// A library the user already filled is left alone.
-pub fn install_default_audio(dir: &Path, settings: &mut Settings) -> bool {
-    install_default_audio_from(
-        dir,
-        settings,
-        Path::new(DEFAULT_MUSIC_PATH),
-        Path::new(DEFAULT_SOUND_PATH),
-    )
-}
-
 pub fn install_default_audio_from(
     dir: &Path,
     settings: &mut Settings,
-    music: &Path,
-    sound: &Path,
+    music: Option<&Path>,
+    sound: Option<&Path>,
 ) -> bool {
     let mut changed = false;
     let has_music = settings
@@ -93,18 +81,24 @@ pub fn install_default_audio_from(
         .iter()
         .any(|clip| clip.kind == AudioKind::Music);
     if !has_music {
-        if let Ok(mut clip) = import_audio_file(dir, music, AudioKind::Music) {
-            clip.repeats = 0;
-            clip.loop_playback = true;
-            if settings.work_music_id.is_none() {
-                settings.work_music_id = Some(clip.id.clone());
+        if let Some(music) = music {
+            match import_audio_file(dir, music, AudioKind::Music) {
+                Ok(mut clip) => {
+                    clip.name = "Ночной дождь".into();
+                    clip.repeats = 0;
+                    clip.loop_playback = true;
+                    if settings.work_music_id.is_none() {
+                        settings.work_music_id = Some(clip.id.clone());
+                    }
+                    if settings.break_music_id.is_none() {
+                        settings.break_music_id = Some(clip.id.clone());
+                    }
+                    settings.continuous_music = true;
+                    settings.clips.push(clip);
+                    changed = true;
+                }
+                Err(err) => eprintln!("не удалось добавить музыку по умолчанию: {err}"),
             }
-            if settings.break_music_id.is_none() {
-                settings.break_music_id = Some(clip.id.clone());
-            }
-            settings.continuous_music = true;
-            settings.clips.push(clip);
-            changed = true;
         }
     }
     let has_sound = settings
@@ -112,15 +106,21 @@ pub fn install_default_audio_from(
         .iter()
         .any(|clip| clip.kind == AudioKind::Sound);
     if !has_sound {
-        if let Ok(clip) = import_audio_file(dir, sound, AudioKind::Sound) {
-            if settings.phase_end_sound_id.is_none() {
-                settings.phase_end_sound_id = Some(clip.id.clone());
+        if let Some(sound) = sound {
+            match import_audio_file(dir, sound, AudioKind::Sound) {
+                Ok(mut clip) => {
+                    clip.name = "sfxmint-ui-app-open-32".into();
+                    if settings.phase_end_sound_id.is_none() {
+                        settings.phase_end_sound_id = Some(clip.id.clone());
+                    }
+                    if settings.phase_start_sound_id.is_none() {
+                        settings.phase_start_sound_id = Some(clip.id.clone());
+                    }
+                    settings.clips.push(clip);
+                    changed = true;
+                }
+                Err(err) => eprintln!("не удалось добавить звук по умолчанию: {err}"),
             }
-            if settings.phase_start_sound_id.is_none() {
-                settings.phase_start_sound_id = Some(clip.id.clone());
-            }
-            settings.clips.push(clip);
-            changed = true;
         }
     }
     changed
@@ -278,8 +278,8 @@ mod tests {
         assert!(install_default_audio_from(
             &dir,
             &mut settings,
-            &music,
-            &sound
+            Some(&music),
+            Some(&sound)
         ));
         assert!(settings.continuous_music);
         assert_eq!(settings.clips.len(), 2);
@@ -316,8 +316,8 @@ mod tests {
         assert!(!install_default_audio_from(
             &dir,
             &mut settings,
-            &music,
-            &sound
+            Some(&music),
+            Some(&sound)
         ));
         assert_eq!(settings.clips.len(), 2);
         let _ = std::fs::remove_dir_all(&dir);

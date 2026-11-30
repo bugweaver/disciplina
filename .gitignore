@@ -8,6 +8,8 @@ pnpm-debug.log*
 lerna-debug.log*
 
 node_modules
+src-tauri/resources/*.mp3
+src-tauri/resources/*.wav
 dist
 dist-ssr
 *.local

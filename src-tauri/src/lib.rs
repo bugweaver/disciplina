@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use tauri::{
     AppHandle, Emitter, Manager, State, WebviewWindowBuilder, WindowEvent,
     menu::{Menu, MenuItem},
+    path::BaseDirectory,
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
 
@@ -353,6 +354,31 @@ fn install_window_behavior(app: &tauri::App) {
     }
 }
 
+fn bundled_audio(app: &tauri::App, file_name: &str) -> Option<PathBuf> {
+    let root = app.path().resource_dir().ok()?;
+    let candidates = [
+        root.join("defaults").join(file_name),
+        root.join("resources").join(file_name),
+        root.join(file_name),
+    ];
+    if let Some(path) = candidates.iter().find(|path| path.is_file()) {
+        return Some(path.clone());
+    }
+    if let Ok(path) = app
+        .path()
+        .resolve(format!("resources/{file_name}"), BaseDirectory::Resource)
+    {
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    eprintln!(
+        "файл по умолчанию не найден: {}",
+        root.join(file_name).display()
+    );
+    None
+}
+
 fn monitor_loop(app: AppHandle) {
     let mut last = Instant::now();
     loop {
@@ -382,7 +408,14 @@ pub fn run() {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
             let mut settings = store::load_settings(&dir);
-            if store::install_default_audio(&dir, &mut settings) {
+            let music = bundled_audio(app, "default-rain.mp3");
+            let sound = bundled_audio(app, "default-phase.wav");
+            if store::install_default_audio_from(
+                &dir,
+                &mut settings,
+                music.as_deref(),
+                sound.as_deref(),
+            ) {
                 if let Err(err) = store::save_settings(&dir, &settings) {
                     eprintln!("не удалось сохранить звуки по умолчанию: {err}");
                 }

@@ -45,11 +45,7 @@
       "csp": null,
       "assetProtocol": {
         "enable": true,
-        "scope": [
-          "$APPDATA/audio/**",
-          "$APPDATA/audio/*",
-          "C:/Users/illustratio/Downloads/sfxmint-ui-app-open-32.wav"
-        ]
+        "scope": ["$APPDATA/audio/**", "$APPDATA/audio/*"]
       }
     }
   },
@@ -60,6 +56,10 @@
       "wix": {
         "language": "ru-RU"
       }
+    },
+    "resources": {
+      "resources/default-rain.mp3": "defaults/default-rain.mp3",
+      "resources/default-phase.wav": "defaults/default-phase.wav"
     },
     "icon": [
       "icons/32x32.png",

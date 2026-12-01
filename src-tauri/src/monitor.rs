@@ -10,11 +10,21 @@ pub fn capture(self_pid: u32) -> Captured {
     {
         capture_windows(self_pid)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        capture_macos(self_pid)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = self_pid;
         empty_capture()
     }
+}
+
+/// Asks for Accessibility once, so window titles can be read. Process names do not need it.
+pub fn prepare() {
+    #[cfg(target_os = "macos")]
+    request_accessibility();
 }
 
 fn empty_capture() -> Captured {
@@ -121,4 +131,130 @@ fn process_name(pid: u32) -> String {
 fn utf16_null(buf: &[u16]) -> String {
     let end = buf.iter().position(|unit| *unit == 0).unwrap_or(buf.len());
     String::from_utf16_lossy(&buf[..end]).trim().to_string()
+}
+
+#[cfg(target_os = "macos")]
+fn capture_macos(self_pid: u32) -> Captured {
+    use objc2_app_kit::NSWorkspace;
+
+    let idle_ms = idle_milliseconds();
+    let Some(app) = NSWorkspace::sharedWorkspace().frontmostApplication() else {
+        return Captured {
+            idle_ms,
+            foreground: empty_capture().foreground,
+        };
+    };
+    let pid = app.processIdentifier();
+    Captured {
+        idle_ms,
+        foreground: WindowSample {
+            exe: executable_name(&app),
+            title: window_title(pid),
+            is_self: pid > 0 && pid as u32 == self_pid,
+        },
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn idle_milliseconds() -> u64 {
+    use objc2_core_graphics::{CGEventSource, CGEventSourceStateID, CGEventType};
+
+    // kCGAnyInputEventType is ~0. It shares bits with the last CGEventType value.
+    let seconds = CGEventSource::seconds_since_last_event_type(
+        CGEventSourceStateID::HIDSystemState,
+        CGEventType(u32::MAX),
+    );
+    if !seconds.is_finite() || seconds <= 0.0 {
+        return 0;
+    }
+    let millis = seconds * 1_000.0;
+    if millis >= u64::MAX as f64 {
+        u64::MAX
+    } else {
+        millis as u64
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn executable_name(app: &objc2_app_kit::NSRunningApplication) -> String {
+    if let Some(url) = app.executableURL() {
+        if let Some(name) = url.lastPathComponent() {
+            let name = name.to_string();
+            if !name.is_empty() {
+                return name;
+            }
+        }
+    }
+    app.localizedName()
+        .map(|name| name.to_string())
+        .unwrap_or_default()
+}
+
+#[cfg(target_os = "macos")]
+fn window_title(pid: i32) -> String {
+    use objc2_application_services::{AXIsProcessTrusted, AXUIElement};
+    use objc2_core_foundation::CFString;
+
+    if pid <= 0 || !unsafe { AXIsProcessTrusted() } {
+        return String::new();
+    }
+    let element = unsafe { AXUIElement::new_application(pid) };
+    let _ = unsafe { element.set_messaging_timeout(0.25) };
+    let Some(window) = copy_attribute(&element, "AXFocusedWindow") else {
+        return String::new();
+    };
+    let Some(window) = window.downcast_ref::<AXUIElement>() else {
+        return String::new();
+    };
+    copy_attribute(window, "AXTitle")
+        .as_ref()
+        .and_then(|value| value.downcast_ref::<CFString>())
+        .map(|title| title.to_string())
+        .unwrap_or_default()
+}
+
+#[cfg(target_os = "macos")]
+fn copy_attribute(
+    element: &objc2_application_services::AXUIElement,
+    name: &'static str,
+) -> Option<objc2_core_foundation::CFRetained<objc2_core_foundation::CFType>> {
+    use std::ptr::NonNull;
+
+    use objc2_application_services::AXError;
+    use objc2_core_foundation::{CFRetained, CFString, CFType};
+
+    let attribute = CFString::from_static_str(name);
+    let mut raw: *const CFType = std::ptr::null();
+    let status = unsafe { element.copy_attribute_value(&attribute, NonNull::from(&mut raw)) };
+    let ptr = NonNull::new(raw.cast_mut())?;
+    let value = unsafe { CFRetained::from_raw(ptr) };
+    (status == AXError::Success).then_some(value)
+}
+
+#[cfg(target_os = "macos")]
+fn request_accessibility() {
+    use objc2_application_services::AXIsProcessTrustedWithOptions;
+    use objc2_core_foundation::{CFBoolean, CFDictionary, CFString, CFType};
+
+    let key = CFString::from_static_str("AXTrustedCheckOptionPrompt");
+    let prompt = CFBoolean::new(true);
+    let options = CFDictionary::<CFType, CFType>::from_slices(&[key.as_ref()], &[prompt.as_ref()]);
+    let trusted = unsafe { AXIsProcessTrustedWithOptions(Some(options.as_opaque())) };
+    if !trusted {
+        eprintln!(
+            "нет доступа к Универсальному доступу: заголовки окон недоступны, имена приложений читаются"
+        );
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::capture;
+
+    #[test]
+    fn capture_reads_the_frontmost_app() {
+        let captured = capture(std::process::id());
+        assert!(captured.idle_ms < 86_400_000);
+        assert!(!captured.foreground.exe.is_empty());
+    }
 }

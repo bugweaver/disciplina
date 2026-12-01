@@ -18,10 +18,12 @@ description: Кладёт дождь и сигнал фазы в установ�
 
 Они перечислены в `.gitignore` (`src-tauri/resources/*.mp3` и `*.wav`). В git их не добавляй.
 
-В `src-tauri/tauri.conf.json` карта ресурсов такая:
+В `tauri.conf.json` этих путей нет: отсутствующий файл останавливал бы сборку. `scripts/tauri.mjs` и `src-tauri/build.rs` добавляют карту только для файлов, которые лежат на диске:
 
 - `resources/default-rain.mp3` → `defaults/default-rain.mp3`
 - `resources/default-phase.wav` → `defaults/default-phase.wav`
+
+Запускай Tauri через `npm run tauri`, чтобы установщик получил ту же карту.
 
 Протокол файлов разрешает только `$APPDATA/audio/**` и `$APPDATA/audio/*`.
 

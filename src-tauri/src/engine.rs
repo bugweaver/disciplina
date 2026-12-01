@@ -800,9 +800,23 @@ fn assigned_id(id: Option<String>, clips: &[AudioClip], kind: AudioKind) -> Opti
     })
 }
 
+/// Compares process names across platforms. `discord.exe` and `Discord` are the same app.
+fn process_key(name: &str) -> String {
+    let name = name.trim().to_ascii_lowercase();
+    let name = name.strip_suffix(".exe").unwrap_or(&name);
+    name.chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .collect()
+}
+
 fn is_blacklisted(settings: &Settings, exe: &str, title: &str) -> bool {
-    let exe = exe.to_ascii_lowercase();
-    if settings.processes.iter().any(|process| process == &exe) {
+    let exe = process_key(exe);
+    if !exe.is_empty()
+        && settings
+            .processes
+            .iter()
+            .any(|process| process_key(process) == exe)
+    {
         return true;
     }
     let title = title.to_lowercase();
@@ -981,6 +995,35 @@ mod tests {
         tick(&mut engine, 2_000, 0, "code.exe", "notes", false);
         assert_eq!(engine.snapshot().pure_work_ms, 2_000);
         assert_eq!(engine.snapshot().remaining_ms, 58_000);
+    }
+
+    #[test]
+    fn blacklist_matches_macos_app_names() {
+        let mut engine = started();
+        tick(&mut engine, 1_000, 0, "Discord", "friends", false);
+        assert_eq!(engine.snapshot().pause, Some(PauseReason::Blacklist));
+        assert_eq!(engine.snapshot().pause_app, "discord");
+
+        let mut engine = started();
+        tick(&mut engine, 1_000, 0, "steamwebhelper", "store", false);
+        assert_eq!(engine.snapshot().pause, None);
+
+        let mut settings = test_settings();
+        settings.processes = vec!["battle.net.exe".into(), "epicgameslauncher.exe".into()];
+        let mut engine = Engine::new(settings);
+        engine.start().unwrap();
+        tick(&mut engine, 1_000, 0, "Battle.net", "shop", false);
+        assert_eq!(engine.snapshot().pause, Some(PauseReason::Blacklist));
+        tick(
+            &mut engine,
+            1_000,
+            0,
+            "Epic Games Launcher",
+            "library",
+            false,
+        );
+        assert_eq!(engine.snapshot().pause, Some(PauseReason::Blacklist));
+        assert_eq!(engine.snapshot().pause_app, "epic games launcher");
     }
 
     #[test]

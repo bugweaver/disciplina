@@ -14,6 +14,9 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
 
+#[cfg(target_os = "macos")]
+use tauri::menu::{PredefinedMenuItem, Submenu};
+
 use engine::{
     AudioKind, Engine, Phase, SessionRecord, SessionSnapshot, Settings, Tick, normalize_settings,
 };
@@ -427,6 +430,8 @@ pub fn run() {
                 reminder_shown: AtomicBool::new(false),
             });
             install_tray(app)?;
+            #[cfg(target_os = "macos")]
+            install_macos_menu(app)?;
             let handle = app.handle().clone();
             std::thread::Builder::new()
                 .name("disciplina-monitor".into())
@@ -438,6 +443,7 @@ pub fn run() {
                 WebviewWindowBuilder::from_config(app.handle(), config)?.build()?;
             }
             install_window_behavior(app);
+            monitor::prepare();
             let snap = lock_engine(&app.state::<Runtime>()).snapshot();
             publish(app.handle(), &snap);
             Ok(())
@@ -458,6 +464,73 @@ pub fn run() {
             delete_audio,
             audio_path
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        .run(|app, event| {
+            if let tauri::RunEvent::Reopen { .. } = event {
+                show_main(app);
+            }
+        });
+}
+
+#[cfg(target_os = "macos")]
+fn install_macos_menu(app: &tauri::App) -> tauri::Result<()> {
+    let handle = app.handle();
+    let about = PredefinedMenuItem::about(handle, Some("О программе"), None)?;
+    let hide = PredefinedMenuItem::hide(handle, Some("Скрыть"))?;
+    let hide_others = PredefinedMenuItem::hide_others(handle, Some("Скрыть остальные"))?;
+    let show_all = PredefinedMenuItem::show_all(handle, Some("Показать все"))?;
+    let quit = PredefinedMenuItem::quit(handle, Some("Выход"))?;
+    let app_sep_a = PredefinedMenuItem::separator(handle)?;
+    let app_sep_b = PredefinedMenuItem::separator(handle)?;
+    let app_menu = Submenu::with_items(
+        handle,
+        "Disciplina",
+        true,
+        &[
+            &about,
+            &app_sep_a,
+            &hide,
+            &hide_others,
+            &show_all,
+            &app_sep_b,
+            &quit,
+        ],
+    )?;
+    let undo = PredefinedMenuItem::undo(handle, Some("Отменить"))?;
+    let redo = PredefinedMenuItem::redo(handle, Some("Повторить"))?;
+    let cut = PredefinedMenuItem::cut(handle, Some("Вырезать"))?;
+    let copy = PredefinedMenuItem::copy(handle, Some("Скопировать"))?;
+    let paste = PredefinedMenuItem::paste(handle, Some("Вставить"))?;
+    let select_all = PredefinedMenuItem::select_all(handle, Some("Выделить всё"))?;
+    let edit_sep_a = PredefinedMenuItem::separator(handle)?;
+    let edit_sep_b = PredefinedMenuItem::separator(handle)?;
+    let edit = Submenu::with_items(
+        handle,
+        "Правка",
+        true,
+        &[
+            &undo,
+            &redo,
+            &edit_sep_a,
+            &cut,
+            &copy,
+            &paste,
+            &edit_sep_b,
+            &select_all,
+        ],
+    )?;
+    let minimize = PredefinedMenuItem::minimize(handle, Some("Свернуть"))?;
+    let close_window = PredefinedMenuItem::close_window(handle, Some("Закрыть"))?;
+    let bring_front =
+        PredefinedMenuItem::bring_all_to_front(handle, Some("Все окна на передний план"))?;
+    let window_sep = PredefinedMenuItem::separator(handle)?;
+    let window = Submenu::with_items(
+        handle,
+        "Окно",
+        true,
+        &[&minimize, &close_window, &window_sep, &bring_front],
+    )?;
+    app.set_menu(Menu::with_items(handle, &[&app_menu, &edit, &window])?)?;
+    Ok(())
 }

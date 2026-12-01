@@ -7,6 +7,10 @@ import type { AudioClip, AudioKind, Settings } from "./types";
 
 const AUDIO_EXTENSIONS = ["mp3", "wav", "ogg", "m4a", "aac", "flac", "webm"];
 
+const MACOS =
+  typeof navigator !== "undefined" &&
+  (/Mac/.test(navigator.platform) || /Macintosh/.test(navigator.userAgent));
+
 export function SettingsScreen({ onReleaseClip }: { onReleaseClip: (id: string) => void }) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [processes, setProcesses] = useState("");
@@ -356,7 +360,9 @@ export function SettingsScreen({ onReleaseClip }: { onReleaseClip: (id: string) 
       </label>
       <p className="hint">
         Браузер целиком не блокируется — только заголовки из списка. Имена процессов
-        пишите как discord.exe.
+        пишите как discord.exe. На macOS Discord и discord.exe — одно приложение.
+        {MACOS &&
+          " Заголовки окон доступны после разрешения в разделе «Универсальный доступ»."}
       </p>
 
       <h3>Музыка и звуки</h3>

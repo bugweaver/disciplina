@@ -546,15 +546,56 @@ function NumberField({
   max: number;
   onChange: (value: number) => void;
 }) {
+  const [text, setText] = useState(String(value));
+  const editing = useRef(false);
+  const keepSelection = useRef(false);
+
+  useEffect(() => {
+    if (!editing.current) setText(String(value));
+  }, [value]);
+
+  function commit(raw: string) {
+    if (!/^\d+$/.test(raw)) return;
+    const next = Number(raw);
+    if (next < min || next > max || next === value) return;
+    onChange(next);
+  }
+
   return (
     <label>
       {label}
       <input
-        type="number"
-        min={min}
-        max={max}
-        value={value}
-        onChange={(event) => onChange(Number(event.target.value))}
+        type="text"
+        inputMode="numeric"
+        autoComplete="off"
+        spellCheck={false}
+        value={text}
+        onFocus={(event) => {
+          editing.current = true;
+          keepSelection.current = true;
+          event.currentTarget.select();
+        }}
+        onMouseUp={(event) => {
+          if (!keepSelection.current) return;
+          event.preventDefault();
+          keepSelection.current = false;
+        }}
+        onChange={(event) => {
+          const raw = event.target.value;
+          if (raw !== "" && !/^\d+$/.test(raw)) return;
+          setText(raw);
+          commit(raw);
+        }}
+        onBlur={() => {
+          editing.current = false;
+          const next = Number(text);
+          if (!/^\d+$/.test(text) || next < min || next > max) {
+            setText(String(value));
+            return;
+          }
+          setText(String(next));
+          if (next !== value) onChange(next);
+        }}
       />
     </label>
   );

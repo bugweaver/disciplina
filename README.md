@@ -1,7 +1,66 @@
-# Tauri + React + Typescript
+# Disciplina
 
-This template should help get you started developing with Tauri, React and Typescript in Vite.
+Настольный таймер рабочих сессий для Windows и macOS. Во время работы простой и окно из чёрного списка ставят таймер на паузу. После остановки остаётся итог: чистое время, пауза и перерывы. Настройки и история сохраняются на этом компьютере.
 
-## Recommended IDE Setup
+## Участники
 
-- [VS Code](https://code.visualstudio.com/) + [Tauri](https://marketplace.visualstudio.com/items?itemName=tauri-apps.tauri-vscode) + [rust-analyzer](https://marketplace.visualstudio.com/items?itemName=rust-lang.rust-analyzer)
+Группа M8O-106БВ-26.
+
+- Шевченко Анатолий — разработка приложения.
+- Усманов Дмитрий — тестирование и идеи.
+
+## Запуск на Windows
+
+Нужны Node.js с npm, Rust через rustup и WebView2. На Windows 11 WebView2 обычно уже установлен. Если сборка останавливается на `link.exe`, установите Visual Studio Build Tools и компонент «Разработка классических приложений на C++».
+
+В каталоге проекта:
+
+```
+npm install
+npm run tauri dev
+```
+
+Откроется окно 440×760. Первая сборка Rust занимает несколько минут. Дальше правка экрана подхватывается без полной пересборки.
+
+По умолчанию работа длится 25 минут, короткий перерыв — 5, длинный — 15. Длинный перерыв начинается после 4 законченных работ. Пауза по простою срабатывает через 180 секунд.
+
+## Что сохраняется
+
+Файлы лежат в `%APPDATA%\com.disciplina.app\`.
+
+- `settings.json` — длительности, чёрный список, звуки.
+- `history.json` — завершённые сессии.
+- `audio\` — скопированные звуковые файлы.
+
+Проверка: в «Настройках» измените «Работа, минуты», сохраните, закройте приложение и откройте снова. На «Итоге» остановите сессию кнопкой «Стоп», перезапустите приложение и откройте «Итог» ещё раз: запись на месте.
+
+## Агентные роли
+
+Инструкции ролей лежат в `.github/skills/`. Копии для Cursor — в `.cursor/skills/`.
+
+- Аналитик читает задачу и пишет `spec.md`. Код не меняет.
+- Дизайнер читает `spec.md` и пишет `ui.md`. Код не меняет.
+- Разработчик читает `spec.md` и `ui.md` и меняет `src/` и `src-tauri/`. Эту часть делал Шевченко Анатолий.
+- Тестировщик читает `spec.md` и `ui.md` и пишет `review.md`. Тестирование и идеи — Усманов Дмитрий.
+
+Рядом лежат `project-plan.md` и презентация `presentation.html`.
+
+## Сторонний MCP
+
+Сервер DeepWiki, адрес `https://mcp.deepwiki.com/mcp`. В Cursor он подключён через `.cursor/mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "deepwiki": {
+      "url": "https://mcp.deepwiki.com/mcp"
+    }
+  }
+}
+```
+
+Вызов: `read_wiki_structure` с `repoName: tauri-apps/tauri`, затем `ask_wiki_question` — как приложение Tauri хранит данные между запусками и что происходит с окном при закрытии.
+
+![Вызов DeepWiki: структура вики tauri-apps/tauri и начало ответа о хранении данных](docs/mcp-deepwiki-1.png)
+
+![Ответ DeepWiki: каталог данных WebView и закрытие окна](docs/mcp-deepwiki-2.png)

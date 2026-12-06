@@ -1,2 +1,0 @@
-installers/Disciplina_0.1.0_x64-setup.exe filter=lfs diff=lfs merge=lfs -text
-installers/Disciplina_0.1.0_x64_ru-RU.msi filter=lfs diff=lfs merge=lfs -text

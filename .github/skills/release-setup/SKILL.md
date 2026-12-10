@@ -15,13 +15,13 @@ description: Собирает установщик Disciplina для Windows и�
 
 Готовые файлы:
 
-- `src-tauri/target/release/bundle/nsis/Disciplina_0.1.0_x64-setup.exe`
-- `src-tauri/target/release/bundle/msi/Disciplina_0.1.0_x64_ru-RU.msi`
+- `src-tauri/target/release/bundle/nsis/Disciplina_0.2.0_x64-setup.exe`
+- `src-tauri/target/release/bundle/msi/Disciplina_0.2.0_x64_ru-RU.msi`
 
 На macOS та же команда собирает приложение и DMG:
 
 - `src-tauri/target/release/bundle/macos/Disciplina.app`
-- `src-tauri/target/release/bundle/dmg/Disciplina_0.1.0_aarch64.dmg` или `Disciplina_0.1.0_x64.dmg`
+- `src-tauri/target/release/bundle/dmg/Disciplina_0.2.0_aarch64.dmg` или `Disciplina_0.2.0_x64.dmg`
 
 Установщик крупный из-за файла дождя. Уже отправленный exe новые звуки сам не получит: нужна сборка, сделанная после того, как файлы лежат в `src-tauri/resources`. Для разработки: `npm install`, затем `npm run tauri dev`.
 

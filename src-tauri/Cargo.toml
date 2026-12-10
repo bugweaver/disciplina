@@ -1,6 +1,6 @@
 [package]
 name = "disciplina"
-version = "0.1.0"
+version = "0.2.0"
 description = "Таймер учебных сессий с контролем фокуса"
 authors = ["hassan"]
 edition = "2024"

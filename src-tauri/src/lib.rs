@@ -1,6 +1,7 @@
 mod engine;
 mod monitor;
 mod store;
+mod tasks;
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -26,10 +27,15 @@ struct Runtime {
     data_dir: PathBuf,
     session_started_at: Mutex<Option<String>>,
     reminder_shown: AtomicBool,
+    tasks: Mutex<tasks::TaskFile>,
 }
 
 fn lock_engine(runtime: &Runtime) -> std::sync::MutexGuard<'_, Engine> {
     runtime.engine.lock().unwrap_or_else(|err| err.into_inner())
+}
+
+fn lock_tasks(runtime: &Runtime) -> std::sync::MutexGuard<'_, tasks::TaskFile> {
+    runtime.tasks.lock().unwrap_or_else(|err| err.into_inner())
 }
 
 fn show_main(app: &AppHandle) {
@@ -59,7 +65,61 @@ fn sync_reminder(app: &AppHandle, visible: bool) {
     }
 }
 
+fn sync_saved_tasks(runtime: &Runtime, session: u32) -> Result<Option<tasks::TaskBoard>, String> {
+    let mut file = lock_tasks(runtime);
+    let today = tasks::local_day();
+    if !tasks::needs_sync(&file, &today, session) {
+        return Ok(None);
+    }
+    let backup = file.clone();
+    tasks::sync(&mut file, &today, session);
+    if let Err(err) = tasks::save(&runtime.data_dir, &file) {
+        *file = backup;
+        return Err(err);
+    }
+    Ok(Some(tasks::task_board(&file, &today, session)))
+}
+
+fn mutate_tasks<F>(runtime: &Runtime, mutate: F) -> Result<tasks::TaskBoard, String>
+where
+    F: FnOnce(&mut tasks::TaskFile, &str, u32) -> Result<(), String>,
+{
+    let engine = lock_engine(runtime);
+    let session = engine.snapshot().cycle_index;
+    let mut file = lock_tasks(runtime);
+    let today = tasks::local_day();
+    let backup = file.clone();
+    tasks::sync(&mut file, &today, session);
+    if let Err(err) = mutate(&mut file, &today, session) {
+        *file = backup;
+        return Err(err);
+    }
+    if *file != backup {
+        if let Err(err) = tasks::save(&runtime.data_dir, &file) {
+            *file = backup;
+            return Err(err);
+        }
+    }
+    Ok(tasks::task_board(&file, &today, session))
+}
+
 fn publish(app: &AppHandle, snap: &SessionSnapshot) {
+    let runtime = app.state::<Runtime>();
+    // The live cycle is read under the engine lock so a stale tick cannot
+    // move tasks onto a session the timer has already left.
+    let rolled = {
+        let engine = lock_engine(&runtime);
+        let session = engine.snapshot().cycle_index;
+        sync_saved_tasks(&runtime, session)
+    };
+    drop(runtime);
+    match rolled {
+        Ok(Some(board)) => {
+            let _ = app.emit("session://tasks", &board);
+        }
+        Ok(None) => {}
+        Err(err) => eprintln!("не удалось сохранить задачи: {err}"),
+    }
     let _ = app.emit("session://state", snap);
     sync_reminder(app, snap.reminder_visible);
 }
@@ -110,6 +170,50 @@ fn toggle_pause(app: &AppHandle) {
 #[tauri::command]
 fn get_state(state: State<Runtime>) -> SessionSnapshot {
     lock_engine(&state).snapshot()
+}
+
+#[tauri::command]
+fn get_tasks(state: State<Runtime>) -> Result<tasks::TaskBoard, String> {
+    let engine = lock_engine(&state);
+    let session = engine.snapshot().cycle_index;
+    if let Some(board) = sync_saved_tasks(&state, session)? {
+        return Ok(board);
+    }
+    let file = lock_tasks(&state);
+    Ok(tasks::task_board(&file, &tasks::local_day(), session))
+}
+
+#[tauri::command]
+fn add_task(
+    app: AppHandle,
+    scope: tasks::TaskScope,
+    text: String,
+) -> Result<tasks::TaskBoard, String> {
+    let runtime = app.state::<Runtime>();
+    let board = mutate_tasks(&runtime, |file, today, session| {
+        tasks::insert(file, scope, &text, today, session)
+    })?;
+    drop(runtime);
+    let _ = app.emit("session://tasks", &board);
+    Ok(board)
+}
+
+#[tauri::command]
+fn set_task_done(app: AppHandle, id: String, done: bool) -> Result<tasks::TaskBoard, String> {
+    let runtime = app.state::<Runtime>();
+    let board = mutate_tasks(&runtime, |file, _, _| tasks::set_done(file, &id, done))?;
+    drop(runtime);
+    let _ = app.emit("session://tasks", &board);
+    Ok(board)
+}
+
+#[tauri::command]
+fn delete_task(app: AppHandle, id: String) -> Result<tasks::TaskBoard, String> {
+    let runtime = app.state::<Runtime>();
+    let board = mutate_tasks(&runtime, |file, _, _| tasks::remove(file, &id))?;
+    drop(runtime);
+    let _ = app.emit("session://tasks", &board);
+    Ok(board)
 }
 
 #[tauri::command]
@@ -425,9 +529,10 @@ pub fn run() {
             }
             app.manage(Runtime {
                 engine: Mutex::new(Engine::new(settings)),
-                data_dir: dir,
+                data_dir: dir.clone(),
                 session_started_at: Mutex::new(None),
                 reminder_shown: AtomicBool::new(false),
+                tasks: Mutex::new(tasks::load(&dir)),
             });
             install_tray(app)?;
             #[cfg(target_os = "macos")]
@@ -450,6 +555,10 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_state,
+            get_tasks,
+            add_task,
+            set_task_done,
+            delete_task,
             get_settings,
             get_history,
             delete_history,

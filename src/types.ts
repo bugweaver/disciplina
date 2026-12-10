@@ -76,3 +76,19 @@ export interface SessionRecord {
   distractions: Distraction[];
   apps: AppTotal[];
 }
+
+export type TaskScope = "session" | "day";
+
+export interface Task {
+  id: string;
+  text: string;
+  done: boolean;
+}
+
+export interface TaskBoard {
+  revision: number;
+  day: string;
+  session: number;
+  sessionTasks: Task[];
+  dayTasks: Task[];
+}

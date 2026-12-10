@@ -57,11 +57,31 @@ select:focus-visible {
 
 .app {
   height: 100%;
-  overflow: auto;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   gap: 18px;
   padding: 28px 24px 20px;
+}
+
+.screen {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.screen.timer {
+  overflow: hidden;
+}
+
+.timer-main {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
 }
 
 .top {
@@ -185,8 +205,8 @@ select:focus-visible {
 
 .nav {
   display: flex;
+  flex: none;
   gap: 14px;
-  margin-top: auto;
   padding-top: 8px;
 }
 
@@ -384,4 +404,149 @@ textarea {
 
 .loading {
   padding: 28px 24px;
+}
+
+.tasks {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 2px 2px 8px;
+  border-top: 1px solid var(--line);
+}
+
+.task-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.task-group h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.task-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.task {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  border-radius: 10px;
+  padding: 4px 4px 4px 2px;
+}
+
+.task:hover {
+  background: var(--raise);
+}
+
+label.task-row {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 10px;
+  color: var(--text);
+  font-size: 15px;
+  cursor: pointer;
+}
+
+.task-row input {
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  margin: 2px 0 0;
+  opacity: 0;
+}
+
+.task-row input:focus-visible {
+  outline: none;
+}
+
+.task-row .box {
+  width: 18px;
+  height: 18px;
+  margin-top: 2px;
+  border: 1.5px solid var(--line);
+  border-radius: 5px;
+  background: #120f0c;
+  flex: none;
+  display: grid;
+  place-items: center;
+}
+
+.task-row input:focus-visible + .box {
+  outline: 2px solid var(--work);
+  outline-offset: 2px;
+}
+
+.task-row input:checked + .box {
+  background: var(--work);
+  border-color: var(--work);
+}
+
+.task-row input:checked + .box::after {
+  content: "";
+  width: 8px;
+  height: 4px;
+  margin-top: -2px;
+  border-left: 2px solid var(--ink);
+  border-bottom: 2px solid var(--ink);
+  transform: rotate(-45deg);
+}
+
+.task-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.task.done .task-text {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+.task-remove {
+  flex: none;
+  margin-top: 1px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.task-remove:hover {
+  color: var(--text);
+}
+
+.task-add {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.task-add input {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+}
+
+.task-add input::placeholder {
+  color: var(--muted);
+}
+
+.task-add .btn {
+  flex: none;
 }

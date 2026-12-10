@@ -1,16 +1,21 @@
 import { useEffect, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
+  addTask,
   continuePhase,
   deleteHistory,
+  deleteTask,
   errorText,
   getHistory,
   getState,
+  getTasks,
   retry,
   onState,
   onSummary,
+  onTasks,
   pauseManual,
   resumeManual,
+  setTaskDone,
   skipPhase,
   startSession,
   stopSession,
@@ -18,9 +23,10 @@ import {
 import { ReminderScreen } from "./ReminderScreen";
 import { SettingsScreen } from "./SettingsScreen";
 import { SummaryScreen } from "./SummaryScreen";
+import { TaskPanel } from "./TaskPanel";
 import { useSessionAudio } from "./sessionAudio";
 import { TimerScreen } from "./TimerScreen";
-import type { SessionRecord, SessionSnapshot } from "./types";
+import type { SessionRecord, SessionSnapshot, Task, TaskBoard, TaskScope } from "./types";
 
 type View = "timer" | "settings" | "summary";
 
@@ -70,11 +76,14 @@ function MainApp() {
   const [history, setHistory] = useState<SessionRecord[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [tasks, setTasks] = useState<TaskBoard | null>(null);
+  const [tasksLoaded, setTasksLoaded] = useState(false);
   const { primeWork, primeResume, releaseClip, cuesPlaying, stopCues } = useSessionAudio(snap);
 
   useEffect(() => {
     let unlistenState: (() => void) | undefined;
     let unlistenSummary: (() => void) | undefined;
+    let unlistenTasks: (() => void) | undefined;
     let alive = true;
     (async () => {
       try {
@@ -88,13 +97,29 @@ function MainApp() {
           setView("summary");
           void getHistory().then(setHistory).catch(() => undefined);
         });
+        const stopTasks = await onTasks((next) => {
+          if (!alive) return;
+          setTasks((current) => (current && next.revision < current.revision ? current : next));
+          setTasksLoaded(true);
+        });
         if (!alive) {
           stopState();
           stopSummary();
+          stopTasks();
           return;
         }
         unlistenState = stopState;
         unlistenSummary = stopSummary;
+        unlistenTasks = stopTasks;
+        try {
+          const board = await getTasks();
+          if (!alive) return;
+          setTasks((current) => (current && board.revision < current.revision ? current : board));
+        } catch (err) {
+          if (alive) setError(errorText(err));
+        } finally {
+          if (alive) setTasksLoaded(true);
+        }
       } catch (err) {
         if (alive) setError(errorText(err));
       }
@@ -103,8 +128,63 @@ function MainApp() {
       alive = false;
       unlistenState?.();
       unlistenSummary?.();
+      unlistenTasks?.();
     };
   }, []);
+
+  function takeTasks(next: TaskBoard) {
+    setTasks((current) => (current && next.revision < current.revision ? current : next));
+  }
+
+  function mapTasks(change: (task: Task) => Task | null) {
+    setTasks((current) => {
+      if (!current) return current;
+      const apply = (list: Task[]) =>
+        list.flatMap((task) => {
+          const next = change(task);
+          return next ? [next] : [];
+        });
+      return {
+        ...current,
+        sessionTasks: apply(current.sessionTasks),
+        dayTasks: apply(current.dayTasks),
+      };
+    });
+  }
+
+  function onAddTask(scope: TaskScope, text: string) {
+    setError("");
+    return addTask(scope, text)
+      .then((board) => {
+        takeTasks(board);
+      })
+      .catch((err: unknown) => {
+        setError(errorText(err));
+        throw err;
+      });
+  }
+
+  function onToggleTask(id: string, done: boolean) {
+    setError("");
+    mapTasks((task) => (task.id === id ? { ...task, done } : task));
+    void setTaskDone(id, done)
+      .then(takeTasks)
+      .catch((err: unknown) => {
+        setError(errorText(err));
+        void getTasks().then(takeTasks).catch(() => undefined);
+      });
+  }
+
+  function onDeleteTask(id: string) {
+    setError("");
+    mapTasks((task) => (task.id === id ? null : task));
+    void deleteTask(id)
+      .then(takeTasks)
+      .catch((err: unknown) => {
+        setError(errorText(err));
+        void getTasks().then(takeTasks).catch(() => undefined);
+      });
+  }
 
   async function run(action: () => Promise<void>) {
     setBusy(true);
@@ -124,6 +204,7 @@ function MainApp() {
       data-phase={snap?.phase ?? "ready"}
       data-paused={snap?.pause ?? "none"}
     >
+      <div className={view === "timer" ? "screen timer" : "screen"}>
       {view === "timer" && snap && (
         <TimerScreen
           snap={snap}
@@ -155,6 +236,18 @@ function MainApp() {
           onSilence={stopCues}
         />
       )}
+      {view === "timer" && snap && tasksLoaded && (
+        <TaskPanel
+          sessionTasks={tasks?.sessionTasks ?? []}
+          dayTasks={tasks?.dayTasks ?? []}
+          onAdd={onAddTask}
+          onToggle={onToggleTask}
+          onDelete={onDeleteTask}
+        />
+      )}
+      {view === "timer" && snap && !tasksLoaded && (
+        <p className="hint tasks">Загрузка задач…</p>
+      )}
       {view === "timer" && !snap && <p className="loading">Загрузка…</p>}
       {view === "settings" && <SettingsScreen onReleaseClip={releaseClip} />}
       {view === "summary" && (
@@ -185,6 +278,7 @@ function MainApp() {
           }
         />
       )}
+      </div>
       {error && <p className="error">{error}</p>}
       <nav className="nav">
         <button

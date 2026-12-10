@@ -1,9 +1,32 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { AudioKind, SessionRecord, SessionSnapshot, Settings } from "./types";
+import type {
+  AudioKind,
+  SessionRecord,
+  SessionSnapshot,
+  Settings,
+  TaskBoard,
+  TaskScope,
+} from "./types";
 
 export function getState(): Promise<SessionSnapshot> {
   return invoke("get_state");
+}
+
+export function getTasks(): Promise<TaskBoard> {
+  return invoke("get_tasks");
+}
+
+export function addTask(scope: TaskScope, text: string): Promise<TaskBoard> {
+  return invoke("add_task", { scope, text });
+}
+
+export function setTaskDone(id: string, done: boolean): Promise<TaskBoard> {
+  return invoke("set_task_done", { id, done });
+}
+
+export function deleteTask(id: string): Promise<TaskBoard> {
+  return invoke("delete_task", { id });
 }
 
 export function getSettings(): Promise<Settings> {
@@ -65,6 +88,12 @@ export function onState(
   handler: (snapshot: SessionSnapshot) => void,
 ): Promise<UnlistenFn> {
   return listen<SessionSnapshot>("session://state", (event) => {
+    handler(event.payload);
+  });
+}
+
+export function onTasks(handler: (board: TaskBoard) => void): Promise<UnlistenFn> {
+  return listen<TaskBoard>("session://tasks", (event) => {
     handler(event.payload);
   });
 }

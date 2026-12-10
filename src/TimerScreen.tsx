@@ -32,7 +32,7 @@ export function TimerScreen({
   const awaiting = snap.awaitingNext;
 
   return (
-    <>
+    <div className="timer-main">
       <header className="top">
         <h1 className="brand">Disciplina</h1>
         <p className="phase">{phaseTitle(snap.phase)}</p>
@@ -87,7 +87,7 @@ export function TimerScreen({
           </button>
         )}
       </div>
-    </>
+    </div>
   );
 }
 
